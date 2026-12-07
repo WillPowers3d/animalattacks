@@ -1,0 +1,16 @@
+[Unit]
+Description=Animal Attacks daily news ingest
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Nice=10
+# Dedicated worktree on origin/main — not the dirty ~/Projects/animalattacks checkout.
+WorkingDirectory=%h/Projects/animalattacks-ingest
+Environment=HOME=%h
+Environment=AA_INGEST_WORKTREE=%h/Projects/animalattacks-ingest
+ExecStart=%h/Projects/animalattacks-ingest/deploy/wtpai1/aa-daily-ingest.sh
+
+[Install]
+WantedBy=default.target

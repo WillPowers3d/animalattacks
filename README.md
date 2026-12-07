@@ -19,7 +19,7 @@ This is **not official wildlife-agency data**. Records can be incomplete, duplic
 - **Full-text search**
 - **About / methodology** plus a site-wide disclaimer
 - **Weekly fatal / injury digest** (`npm run digest` or `/api/digest`) — markdown of new serious incidents since the last run; no email vendor required
-- **Daily ingest** — Google News RSS + optional Facebook Graph API (labeled mock if no token)
+- **Daily ingest** — Google News RSS + optional Facebook Graph API (skipped on live runs unless a token is set; labeled mock only for dry-run / `FACEBOOK_MODE=mock`)
 - **Local / small-town news directory** and a robots-aware progressive crawler that upserts matching incidents
 
 ## Tech stack
@@ -29,8 +29,8 @@ This is **not official wildlife-agency data**. Records can be incomplete, duplic
 | App | Next.js 15 App Router, React 19, TypeScript |
 | UI | Tailwind CSS, MapLibre GL, Recharts |
 | Data | Prisma (SQLite locally; schema is Postgres-ready) |
-| Ingest | `rss-parser`, optional OpenAI enrichment, optional Facebook Graph |
-| Jobs | GitHub Actions + Vercel Cron |
+| Ingest | `rss-parser`, optional local OpenAI-compatible LLM (or opt-in OpenAI cloud), optional Facebook Graph |
+| Jobs | User systemd timer on the desktop (primary) + GitHub Actions / Vercel Cron (hosted fallback) |
 
 ## Architecture
 
@@ -184,13 +184,17 @@ npm run ingest:dry      # fetch + parse, no writes; exit 1 on hard failures
 # optional flags: --no-facebook  --enrich
 ```
 
-- **News:** Google News RSS queries for NA bear / cougar / elk / moose attacks
-- **Facebook:** `createFacebookFetcher` in `src/lib/ingest/facebook.ts`. If `FACEBOOK_ACCESS_TOKEN` and `FACEBOOK_PAGE_IDS` are set, posts come from Graph API `/{page-id}/posts`. They must pass the same animal+attack keyword matcher as local papers. Otherwise a **labeled mock** path runs so the pipeline stays testable
-- **Dedupe:** canonical URL, reprint-farm path collapse, then title + date + place. Cross-URL reprints collapse when the same event shares a distinctive place or a high title overlap
-- **Parse:** keyword heuristics + city/state geocode. Set `OPENAI_API_KEY` and pass `--enrich` for optional LLM field cleanup
+- **News:** Google News RSS queries for NA bear / cougar / elk / moose attacks (fetched in parallel, concurrency 4)
+- **Facebook:** `createFacebookFetcher` in `src/lib/ingest/facebook.ts`. If `FACEBOOK_ACCESS_TOKEN` and `FACEBOOK_PAGE_IDS` are set, posts come from Graph API `/{page-id}/posts`. They must pass the same animal+attack keyword matcher as local papers. Live runs **skip** Facebook when those env vars are unset. Labeled mock posts are used only with `FACEBOOK_MODE=mock` or `--dry-run`
+- **Dedupe:** cheap URL / canonical URL / `externalKey` check **before** the LLM, then a seen-item cache, then fuzzy title + date + place. Cross-URL reprints collapse when the same event shares a distinctive place or a high title overlap
+- **Parse:** keyword heuristics + city/state geocode. Pass `--enrich` to try a local OpenAI-compatible model (`LLM_BASE_URL`, default probe `127.0.0.1:8162` then `:8150`). OpenAI cloud is opt-in: `LLM_PROVIDER=openai` **and** `OPENAI_API_KEY`. If no model is up, ingest still succeeds with heuristics
 - **HTTP:** `GET`/`POST /api/ingest` (Bearer `INGEST_SECRET` or `CRON_SECRET`, or `?secret=`). Last runs: `/api/ingest/status`
 
-`.github/workflows/ingest.yml` runs daily at 12:00 UTC. Repo secrets: **`DATABASE_URL`** (required for the scheduled job), optional `OPENAI_API_KEY` and `FACEBOOK_ACCESS_TOKEN` / `FACEBOOK_PAGE_IDS`. `vercel.json` hits `/api/ingest` on the same schedule. Do not put the secret in the cron path.
+**Desktop timer (primary):** a user systemd unit on the machine that holds the SQLite file and the local LLM. Install steps: **[deploy/wtpai1/README.md](deploy/wtpai1/README.md)**.
+
+`.github/workflows/ingest.yml` still has a daily GitHub-hosted schedule, but if the `DATABASE_URL` repo secret is missing it prints a `::notice::` and **succeeds without ingesting** (no failure email). `workflow_dispatch` still runs an ephemeral SQLite smoke test. Optional secrets: `OPENAI_API_KEY` (only with `LLM_PROVIDER=openai`), `FACEBOOK_ACCESS_TOKEN` / `FACEBOOK_PAGE_IDS`. `vercel.json` hits `/api/ingest` on the same UTC schedule. Do not put the secret in the cron path.
+
+Point `DATABASE_URL` at hosted Postgres later by setting that URL in `~/.config/animalattacks/ingest.env` (desktop) and in GitHub / Vercel secrets. Then run `npx tsx scripts/configure-db-provider.ts` and `npx prisma db push` once against the new URL.
 
 ### Facebook Page-token setup (optional)
 
@@ -199,7 +203,7 @@ This is Graph API access to pages your token is allowed to read — not a scrape
 1. Create a Meta app → Graph API → request `pages_read_engagement` and generate a **long-lived Page token**.
 2. Collect numeric Page IDs for public wildlife-agency / park pages you are allowed to read. Suggested slugs: `alaskadfg`, `ColoradoParksandWildlife`, `MTFWP`, `WyomingGameandFish`, `idahofishandgame`, `YellowstoneNPS`, `GlacierNPS`, `RockyNPS`, `ParksCanada`, `BCParks`.
 3. Set `FACEBOOK_ACCESS_TOKEN` and `FACEBOOK_PAGE_IDS`. Optional: `FACEBOOK_GRAPH_VERSION=v19.0`, `FACEBOOK_POST_LIMIT=50`.
-4. Without those env vars, ingest uses labeled mock posts. `npm run test:facebook` covers mock + a fake Graph fixture.
+4. Without those env vars, live ingest skips Facebook. `FACEBOOK_MODE=mock` or `--dry-run` uses labeled stubs. `npm run test:facebook` covers skip / mock / a fake Graph fixture.
 
 Rotate the Page token if it leaks. Do not put a user token in production.
 
@@ -243,7 +247,8 @@ Cursor file: `data/digest-cursor.json`. HTTP: `GET /api/digest` (`?format=md`, `
 | --- | --- |
 | `npm run dev` | Next.js dev server |
 | `npm run build` | Production build |
-| `npm test` | Matcher, dedupe, Facebook, digest, dead-host, landmark checks |
+| `npm test` | Matcher, dedupe, Facebook, digest, dead-host, landmark, LLM client, ingest-order checks |
+| `npm run typecheck` | `tsc --noEmit` |
 | `npm run db:push` / `db:seed` / `db:reset` | Sync / load / recreate the database |
 | `npm run parse:weingarten` | Re-parse `data/sources/` |
 | `npm run ingest` / `ingest:dry` | News + Facebook pipeline |

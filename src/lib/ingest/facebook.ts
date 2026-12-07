@@ -11,7 +11,7 @@ export type FacebookPost = {
   pageName: string;
 };
 
-export type FacebookFetcherMode = "live" | "mock";
+export type FacebookFetcherMode = "live" | "mock" | "skip";
 
 export type FacebookFetcher = {
   mode: FacebookFetcherMode;
@@ -25,6 +25,10 @@ export type FacebookFetcherOptions = {
   postLimit?: number;
   fetchImpl?: typeof fetch;
   mockPosts?: FacebookPost[];
+  /** When true (dry-run) or FACEBOOK_MODE=mock, unlabeled creds yield mock posts. */
+  allowMock?: boolean;
+  mode?: FacebookFetcherMode | "auto";
+  env?: Record<string, string | undefined>;
 };
 
 /** Public wildlife / park pages that post conflict reports. Numeric IDs go in FACEBOOK_PAGE_IDS. */
@@ -160,23 +164,38 @@ export async function fetchGraphPosts(opts: {
   return posts;
 }
 
+function resolveFetcherMode(opts: FacebookFetcherOptions): "mock" | "skip" {
+  const env = opts.env ?? process.env;
+  const explicit = (opts.mode ?? env.FACEBOOK_MODE ?? "").trim().toLowerCase();
+  if (explicit === "mock" || opts.allowMock) return "mock";
+  return "skip";
+}
+
 /**
  * Pluggable fetcher. Live Graph when FACEBOOK_ACCESS_TOKEN + FACEBOOK_PAGE_IDS
- * are set (or passed in); otherwise labeled mock posts so the pipeline stays testable.
+ * are set (or passed in). Mock posts only when FACEBOOK_MODE=mock or allowMock
+ * (dry-run). Otherwise skip so live desktop runs never persist fake incidents.
  */
 export function createFacebookFetcher(opts: FacebookFetcherOptions = {}): FacebookFetcher {
-  const env = resolveFacebookConfig();
-  const token = opts.token !== undefined ? opts.token : env.token;
+  const envCfg = resolveFacebookConfig(opts.env);
+  const token = opts.token !== undefined ? opts.token : envCfg.token;
   const pageIds =
-    opts.pageIds !== undefined ? parseFacebookPageIds(opts.pageIds) : env.pageIds;
-  const graphVersion = opts.graphVersion ?? env.graphVersion;
-  const postLimit = opts.postLimit ?? env.postLimit;
+    opts.pageIds !== undefined ? parseFacebookPageIds(opts.pageIds) : envCfg.pageIds;
+  const graphVersion = opts.graphVersion ?? envCfg.graphVersion;
+  const postLimit = opts.postLimit ?? envCfg.postLimit;
   const mockPosts = opts.mockPosts ?? MOCK_POSTS;
 
   if (!token || pageIds.length === 0) {
+    const mode = resolveFetcherMode(opts);
+    if (mode === "mock") {
+      return {
+        mode: "mock",
+        fetchPosts: async () => mockPosts,
+      };
+    }
     return {
-      mode: "mock",
-      fetchPosts: async () => mockPosts,
+      mode: "skip",
+      fetchPosts: async () => [],
     };
   }
 
@@ -196,7 +215,9 @@ export function createFacebookFetcher(opts: FacebookFetcherOptions = {}): Facebo
 export async function fetchFacebookPosts(opts: FacebookFetcherOptions = {}): Promise<FacebookPost[]> {
   const fetcher = createFacebookFetcher(opts);
   if (fetcher.mode === "mock") {
-    console.log("Facebook: no token/page IDs — using mock posts.");
+    console.log("Facebook: FACEBOOK_MODE=mock — using labeled mock posts.");
+  } else if (fetcher.mode === "skip") {
+    console.warn("Facebook: no token/page IDs — skipping (set FACEBOOK_MODE=mock to use stubs).");
   }
   return fetcher.fetchPosts();
 }

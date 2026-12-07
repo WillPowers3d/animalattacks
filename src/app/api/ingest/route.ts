@@ -33,10 +33,11 @@ export async function POST(req: Request) {
   }
   const url = new URL(req.url);
   const dryRun = url.searchParams.get("dryRun") === "1";
+  const llmOff = (process.env.LLM_ENABLED ?? "auto").trim().toLowerCase();
   const result = await runIngest({
     dryRun,
     includeFacebook: true,
-    enrich: Boolean(process.env.OPENAI_API_KEY),
+    enrich: llmOff !== "off" && llmOff !== "false" && llmOff !== "0",
   });
   const status = result.errors.length ? 502 : 200;
   return NextResponse.json(result, { status });

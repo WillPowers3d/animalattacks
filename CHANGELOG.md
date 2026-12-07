@@ -1,6 +1,16 @@
 # Changelog
 
-Features shipped across the stacked PRs. Merge order: **#1 → #5**, then this overnight PR.
+Features shipped across the stacked PRs. Merge order: **#1 → #5**, then the overnight PR, then daily-ingest.
+
+## Unreleased — daily incident ingest
+
+- **Desktop timer:** user systemd units `aa-daily-ingest.service` / `.timer` (06:30 America/Chicago, `Persistent=true`) plus wrapper and install notes in `deploy/wtpai1/`. Dedicated `origin/main` worktree; secrets in `~/.config/animalattacks/ingest.env`.
+- **GitHub Actions:** scheduled `ingest.yml` and `crawl-publications.yml` emit `::notice::` and succeed when `DATABASE_URL` is unset instead of failing. `workflow_dispatch` unchanged.
+- **Model-agnostic LLM client** (`src/lib/llm/client.ts`): probe `127.0.0.1:8162` then `:8150`, use the served/loaded model, never swap llama-swap unless `LLM_ALLOW_MODEL_SWAP=true`. OpenAI cloud only with `LLM_PROVIDER=openai` + `OPENAI_API_KEY`. Structured-output ladder (`json_schema` → `json_object` → prompt), strip `<think>` blocks, zod validation, timeouts/retries. Heuristic fallback if no model is up.
+- **Ingest performance:** cheap URL dedupe and seen-item cache **before** the LLM, `matchAnimalAttack` prefilter, parallel RSS (concurrency 4), LLM concurrency from server slot count (default 1). End-of-run summary: endpoint, model, fetched, new, skipped, llm_used, llm_failed, duration.
+- **Facebook:** mock posts only for dry-run or `FACEBOOK_MODE=mock`; live runs skip when no token.
+- **Stale runs:** `IngestRun` rows unfinished >24h are marked abandoned before a new run starts.
+
 
 ## PR #1 — US local-news directory + crawler
 

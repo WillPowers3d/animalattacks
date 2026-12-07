@@ -114,40 +114,9 @@ export function heuristicParse(item: NewsItem): SeedIncident {
   };
 }
 
+/** @deprecated Use `enrichWithLocalLLM` from `src/lib/llm/client`. Kept as a SeedIncident-only wrapper. */
 export async function maybeEnrichWithOpenAI(inc: SeedIncident): Promise<SeedIncident> {
-  const key = process.env.OPENAI_API_KEY;
-  if (!key) return inc;
-  try {
-    const OpenAI = (await import("openai")).default;
-    const client = new OpenAI({ apiKey: key });
-    const res = await client.chat.completions.create({
-      model: "gpt-4o-mini",
-      temperature: 0,
-      response_format: { type: "json_object" },
-      messages: [
-        {
-          role: "system",
-          content:
-            "Extract animal-attack fields as JSON: city, stateProvince (2-letter if US/CA), country (US|CA|MX), subspecies, severity (fatal|injury|near_miss|property), firearmType (handgun|rifle|shotgun|spray|none|unknown|null), caliber, shotsFired (number|null), summary (2 sentences). Do not invent facts.",
-        },
-        { role: "user", content: `${inc.title}\n${inc.summary}` },
-      ],
-    });
-    const raw = res.choices[0]?.message?.content;
-    if (!raw) return inc;
-    const parsed = JSON.parse(raw) as Partial<SeedIncident>;
-    const merged: SeedIncident = {
-      ...inc,
-      ...parsed,
-      title: inc.title,
-      species: inc.species,
-      sources: inc.sources,
-      sourceType: inc.sourceType,
-    };
-    const geo = offsetCoord(geocodeIncident(merged), merged.title);
-    return { ...merged, lat: geo.lat, lng: geo.lng };
-  } catch (err) {
-    console.warn("OpenAI enrichment skipped:", err);
-    return inc;
-  }
+  const { enrichWithLocalLLM } = await import("../llm/client");
+  const { incident } = await enrichWithLocalLLM(inc);
+  return incident;
 }
