@@ -23,6 +23,7 @@ prisma/*.db-journal
 
 # logs / local job output
 *.log
+logs/
 ingest-out.json
 crawl-out.json
 

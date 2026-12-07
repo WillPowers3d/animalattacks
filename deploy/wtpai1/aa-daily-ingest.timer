@@ -1,0 +1,11 @@
+[Unit]
+Description=Run animalattacks daily ingest at 06:30 America/Chicago
+
+[Timer]
+OnCalendar=*-*-* 06:30:00 America/Chicago
+Persistent=true
+RandomizedDelaySec=300
+Unit=aa-daily-ingest.service
+
+[Install]
+WantedBy=timers.target

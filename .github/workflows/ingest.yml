@@ -16,11 +16,6 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
 
       - name: Resolve database
         env:
@@ -29,30 +24,45 @@ jobs:
           if [ -n "$SECRET_DATABASE_URL" ]; then
             echo "DATABASE_URL=$SECRET_DATABASE_URL" >> "$GITHUB_ENV"
             echo "DB_MODE=hosted" >> "$GITHUB_ENV"
+            echo "SKIP_INGEST=false" >> "$GITHUB_ENV"
             echo "Using hosted DATABASE_URL (production path)."
           elif [ "${{ github.event_name }}" = "schedule" ]; then
-            echo "::error::Scheduled ingest requires a DATABASE_URL repo secret (Postgres). The runner SQLite file is ephemeral and is not a production database."
-            exit 1
+            echo "::notice::Desktop ingest owns the daily run; skipping GitHub-hosted ingest because DATABASE_URL is unset. Add a Postgres DATABASE_URL secret to re-enable this workflow."
+            echo "SKIP_INGEST=true" >> "$GITHUB_ENV"
+            echo "DB_MODE=skipped" >> "$GITHUB_ENV"
           else
             echo 'DATABASE_URL=file:./dev.db' >> "$GITHUB_ENV"
             echo "DB_MODE=sqlite-smoke" >> "$GITHUB_ENV"
+            echo "SKIP_INGEST=false" >> "$GITHUB_ENV"
             echo "::warning::No DATABASE_URL secret. Using ephemeral SQLite for a manual smoke run only. Add a Postgres DATABASE_URL secret for production."
           fi
 
+      - uses: actions/setup-node@v4
+        if: env.SKIP_INGEST != 'true'
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+        if: env.SKIP_INGEST != 'true'
+
       - name: Configure Prisma provider
+        if: env.SKIP_INGEST != 'true'
         run: npx tsx scripts/configure-db-provider.ts
 
       - name: Generate Prisma client
+        if: env.SKIP_INGEST != 'true'
         run: npx prisma generate
 
       - name: Smoke seed (ephemeral SQLite only)
-        if: env.DB_MODE == 'sqlite-smoke'
+        if: env.SKIP_INGEST != 'true' && env.DB_MODE == 'sqlite-smoke'
         run: |
           npx prisma db push
           npm run db:seed
 
       - name: Ingest news + Facebook
         id: ingest
+        if: env.SKIP_INGEST != 'true'
         env:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           FACEBOOK_ACCESS_TOKEN: ${{ secrets.FACEBOOK_ACCESS_TOKEN }}
@@ -61,10 +71,10 @@ jobs:
           DRY="${{ github.event.inputs.dry_run }}"
           if [ "$DRY" = "true" ]; then
             echo "Mode: dry-run (no writes)"
-            npm run ingest:dry | tee ingest-out.json
+            npm run ingest:dry -- --enrich | tee ingest-out.json
           else
             echo "Mode: live upsert"
-            npm run ingest | tee ingest-out.json
+            npm run ingest -- --enrich | tee ingest-out.json
           fi
 
       - name: Job summary
@@ -76,8 +86,11 @@ jobs:
             echo "- Event: \`${{ github.event_name }}\`"
             echo "- Dry run input: \`${{ github.event.inputs.dry_run || 'false' }}\`"
             echo "- DB mode: \`${DB_MODE:-unknown}\`"
+            echo "- Skip: \`${SKIP_INGEST:-false}\`"
             echo ""
-            if [ -f ingest-out.json ]; then
+            if [ "${SKIP_INGEST:-false}" = "true" ]; then
+              echo "Skipped successfully: desktop ingest owns the daily run (no DATABASE_URL secret)."
+            elif [ -f ingest-out.json ]; then
               echo '```json'
               tail -n 80 ingest-out.json
               echo '```'

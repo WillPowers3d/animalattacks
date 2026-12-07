@@ -2,7 +2,9 @@
 
 One-click local demo is unchanged: `cp .env.example .env`, `npx prisma db push`, `npm run db:seed`, `npm run dev`.
 
-Production needs a **hosted Postgres** URL. The GitHub Actions runner and Vercel serverless filesystem are ephemeral — do not treat `file:./dev.db` as the public ledger.
+Production **site** needs a **hosted Postgres** URL. The GitHub Actions runner and Vercel serverless filesystem are ephemeral — do not treat a runner’s `file:./dev.db` as the public ledger.
+
+Daily **ingest** on the desktop uses the local SQLite file by default (`DATABASE_URL=file:~/Projects/animalattacks/prisma/dev.db`). To point that job at hosted Postgres later, put a `postgresql://…` URL in `~/.config/animalattacks/ingest.env` and in GitHub / Vercel secrets, then run `npx tsx scripts/configure-db-provider.ts` and `npx prisma db push` once. Desktop ingest does not sync SQLite to Postgres by itself.
 
 ## Vercel
 
@@ -16,8 +18,8 @@ Production needs a **hosted Postgres** URL. The GitHub Actions runner and Vercel
 | `CRON_SECRET` | **yes** for cron | Vercel Cron sends `Authorization: Bearer $CRON_SECRET` to `/api/ingest` and `/api/publications/crawl`. |
 | `INGEST_SECRET` | recommended | Alternate bearer for manual `POST /api/ingest` and `/api/publications/crawl`. |
 | `NEXT_PUBLIC_SITE_URL` | recommended | Canonical public URL. |
-| `OPENAI_API_KEY` | no | Optional LLM cleanup on ingest (`--enrich`). |
-| `FACEBOOK_ACCESS_TOKEN` / `FACEBOOK_PAGE_IDS` | no | Optional public-page Graph ingest. Mock path if unset. |
+| `OPENAI_API_KEY` | no | OpenAI cloud only if `LLM_PROVIDER=openai` is also set. Local models need no key. |
+| `FACEBOOK_ACCESS_TOKEN` / `FACEBOOK_PAGE_IDS` | no | Optional public-page Graph ingest. Live runs skip Facebook if unset (no mock posts). |
 | `FACEBOOK_GRAPH_VERSION` / `FACEBOOK_POST_LIMIT` | no | Defaults `v19.0` / `50`. |
 
 4. After the first successful deploy, **once**:
@@ -37,17 +39,21 @@ npm run db:seed
 
 Both routes reject unauthenticated production traffic unless `CRON_SECRET` or `INGEST_SECRET` matches.
 
-## GitHub Actions (preferred for long crawls)
+## Desktop timer (primary daily ingest)
 
-Repo secret: the same `DATABASE_URL`.
+A user systemd timer on the desktop (`deploy/wtpai1/`) runs `npm run ingest -- --enrich` against local SQLite and the local LLM. Install and enable: **[deploy/wtpai1/README.md](deploy/wtpai1/README.md)**. Do not install a GitHub Actions self-hosted runner on this public repo.
+
+## GitHub Actions (hosted fallback + long crawls)
+
+Repo secret: hosted `DATABASE_URL`. If that secret is missing, **scheduled** `ingest.yml` and `crawl-publications.yml` jobs print a `::notice::` and succeed without writing (desktop ingest owns the daily run). `workflow_dispatch` still works (ephemeral SQLite smoke).
 
 | Workflow | When |
 | --- | --- |
-| `.github/workflows/ingest.yml` | Daily 12:00 UTC + manual dispatch |
-| `.github/workflows/crawl-publications.yml` | Daily incremental 13:30 UTC; weekly Sunday backfill; manual `country=CA` / `MX`, `wildlife`, `west`, `agencies` |
+| `.github/workflows/ingest.yml` | Daily 12:00 UTC (skips cleanly without `DATABASE_URL`) + manual dispatch |
+| `.github/workflows/crawl-publications.yml` | Daily incremental 13:30 UTC; weekly Sunday backfill; manual `country=CA` / `MX`, `wildlife`, `west`, `agencies` (same skip-if-no-secret behavior) |
 | `.github/workflows/digest.yml` | Weekly Monday 14:00 UTC fatal / injury markdown digest + artifact |
 
-Vercel Cron is a short serverless burst. Use Actions (or a laptop) for `--backfill` / `npm run crawl:canada` / `npm run crawl:cbc`.
+Vercel Cron is a short serverless burst. Use the desktop timer for daily news ingest. Use Actions (or a laptop) for `--backfill` / `npm run crawl:canada` / `npm run crawl:cbc`.
 
 ## Checklist
 

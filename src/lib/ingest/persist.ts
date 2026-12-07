@@ -35,6 +35,50 @@ export async function alreadyExists(inc: SeedIncident) {
   return Boolean(await findExistingIncident(inc));
 }
 
+/** Exact URL / canonical URL / externalKey only — no fuzzy match. Run this before the LLM. */
+export async function cheapDuplicateExists(inc: SeedIncident): Promise<boolean> {
+  return withBusyRetry(() => cheapDuplicateExistsOnce(inc));
+}
+
+async function cheapDuplicateExistsOnce(inc: SeedIncident): Promise<boolean> {
+  const url = inc.sources[0]?.url;
+  if (url) {
+    const byUrl = await prisma.source.findFirst({
+      where: { url },
+      select: { id: true },
+    });
+    if (byUrl) return true;
+    const canonical = url.split("?")[0];
+    if (canonical !== url) {
+      const byCanon = await prisma.source.findFirst({
+        where: { url: canonical },
+        select: { id: true },
+      });
+      if (byCanon) return true;
+    }
+  }
+  const key = makeExternalKey(inc);
+  const byKey = await prisma.incident.findUnique({ where: { externalKey: key }, select: { id: true } });
+  return Boolean(byKey);
+}
+
+export async function pingDatabase(): Promise<void> {
+  await prisma.$queryRaw`SELECT 1`;
+}
+
+/** Mark IngestRun rows left unfinished for more than 24h so they don't pile up. */
+export async function abandonStaleIngestRuns(maxAgeMs = 24 * 60 * 60 * 1000): Promise<number> {
+  const cutoff = new Date(Date.now() - maxAgeMs);
+  const result = await prisma.ingestRun.updateMany({
+    where: { finishedAt: null, startedAt: { lt: cutoff } },
+    data: {
+      finishedAt: new Date(),
+      errors: "abandoned: unfinished for more than 24h",
+    },
+  });
+  return result.count;
+}
+
 export async function findExistingIncident(inc: SeedIncident): Promise<ExistingIncident | null> {
   return withBusyRetry(() => findExistingIncidentOnce(inc));
 }

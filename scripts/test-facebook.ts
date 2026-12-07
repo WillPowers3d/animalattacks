@@ -35,10 +35,17 @@ assert(liveCfg.token === "token" && liveCfg.pageIds.length === 2, "env token + p
 assert(liveCfg.graphVersion === "v21.0" && liveCfg.postLimit === 10, "env version + limit");
 
 async function main() {
-const mockFetcher = createFacebookFetcher();
-assert(mockFetcher.mode === "mock", "missing creds → mock fetcher");
+const skipFetcher = createFacebookFetcher({ env: {} });
+assert(skipFetcher.mode === "skip", "missing creds without FACEBOOK_MODE=mock → skip");
+assert((await skipFetcher.fetchPosts()).length === 0, "skip fetcher returns no posts");
+
+const mockFetcher = createFacebookFetcher({ env: { FACEBOOK_MODE: "mock" } });
+assert(mockFetcher.mode === "mock", "FACEBOOK_MODE=mock → mock fetcher");
 const mockPosts = await mockFetcher.fetchPosts();
 assert(mockPosts.length === MOCK_POSTS.length, "mock fetcher returns labeled stubs");
+
+const dryFetcher = createFacebookFetcher({ env: {}, allowMock: true });
+assert(dryFetcher.mode === "mock", "allowMock (dry-run) → mock fetcher");
 
 const moose = facebookToIncident(MOCK_POSTS[0]);
 const elk = facebookToIncident(MOCK_POSTS[1]);
@@ -125,7 +132,7 @@ if (failed) {
   console.error(`${failed} Facebook tests failed`);
   process.exit(1);
 }
-console.log("All Facebook Graph / mock tests passed.");
+console.log("All Facebook Graph / skip / mock tests passed.");
 }
 
 main().catch((err) => {

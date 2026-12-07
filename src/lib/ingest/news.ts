@@ -1,10 +1,13 @@
 import Parser from "rss-parser";
 import type { SeedIncident } from "../types";
+import { mapPool, withRetries } from "./pool";
 
 const parser = new Parser({
   timeout: 15000,
   headers: { "User-Agent": "animalattacks-tracker/1.0" },
 });
+
+const RSS_CONCURRENCY = 4;
 
 export const NEWS_QUERIES = [
   { q: "bear attack United States OR Canada OR Alaska OR Montana", species: "bear" as const },
@@ -39,35 +42,60 @@ export type NewsFetchResult = {
   failures: { query: string; error: string }[];
 };
 
+type QueryFeed = {
+  query: (typeof NEWS_QUERIES)[number];
+  entries: Array<{
+    link?: string;
+    title?: string;
+    isoDate?: string;
+    contentSnippet?: string;
+    content?: string;
+    creator?: string;
+  }>;
+  feedTitle?: string;
+  error?: string;
+};
+
+async function fetchQueryFeed(query: (typeof NEWS_QUERIES)[number]): Promise<QueryFeed> {
+  try {
+    const feed = await withRetries(() => parser.parseURL(rssUrl(query.q)), {
+      retries: 1,
+      baseMs: 250,
+    });
+    return { query, entries: feed.items ?? [], feedTitle: feed.title };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : String(err);
+    console.warn(`RSS fetch failed for "${query.q}":`, error);
+    return { query, entries: [], error };
+  }
+}
+
 export async function fetchNewsItems(): Promise<NewsFetchResult> {
   const seen = new Set<string>();
   const items: NewsItem[] = [];
   const failures: NewsFetchResult["failures"] = [];
 
-  for (const query of NEWS_QUERIES) {
-    try {
-      const feed = await parser.parseURL(rssUrl(query.q));
-      const entries = feed.items ?? [];
-      for (const entry of entries) {
-        const url = entry.link ?? "";
-        const title = entry.title ?? "";
-        if (!url || !title) continue;
-        const key = url.split("?")[0].toLowerCase();
-        if (seen.has(key)) continue;
-        seen.add(key);
-        items.push({
-          title,
-          url,
-          isoDate: entry.isoDate,
-          contentSnippet: entry.contentSnippet ?? entry.content,
-          source: entry.creator ?? feed.title,
-          species: query.species,
-        });
-      }
-    } catch (err) {
-      const error = err instanceof Error ? err.message : String(err);
-      console.warn(`RSS fetch failed for "${query.q}":`, error);
-      failures.push({ query: query.q, error });
+  const feeds = await mapPool(NEWS_QUERIES, RSS_CONCURRENCY, fetchQueryFeed);
+  for (const feed of feeds) {
+    if (feed.error) {
+      failures.push({ query: feed.query.q, error: feed.error });
+      continue;
+    }
+    for (const entry of feed.entries) {
+      const url = entry.link ?? "";
+      const title = entry.title ?? "";
+      if (!url || !title) continue;
+      const key = url.split("?")[0].toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({
+        title,
+        url,
+        isoDate: entry.isoDate,
+        contentSnippet: entry.contentSnippet ?? entry.content,
+        source: entry.creator ?? feed.feedTitle,
+        species: feed.query.species,
+      });
     }
   }
   return { items, failures };

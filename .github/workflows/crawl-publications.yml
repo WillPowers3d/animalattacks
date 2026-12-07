@@ -45,11 +45,6 @@ jobs:
     timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
 
       - name: Resolve database
         env:
@@ -58,28 +53,43 @@ jobs:
           if [ -n "$SECRET_DATABASE_URL" ]; then
             echo "DATABASE_URL=$SECRET_DATABASE_URL" >> "$GITHUB_ENV"
             echo "DB_MODE=hosted" >> "$GITHUB_ENV"
+            echo "SKIP_CRAWL=false" >> "$GITHUB_ENV"
           elif [ "${{ github.event_name }}" = "schedule" ]; then
-            echo "::error::Scheduled publication crawl requires a DATABASE_URL repo secret (Postgres)."
-            exit 1
+            echo "::notice::Desktop ingest owns the daily run; skipping GitHub-hosted publication crawl because DATABASE_URL is unset. Add a Postgres DATABASE_URL secret to re-enable this workflow."
+            echo "SKIP_CRAWL=true" >> "$GITHUB_ENV"
+            echo "DB_MODE=skipped" >> "$GITHUB_ENV"
           else
             echo 'DATABASE_URL=file:./dev.db' >> "$GITHUB_ENV"
             echo "DB_MODE=sqlite-smoke" >> "$GITHUB_ENV"
+            echo "SKIP_CRAWL=false" >> "$GITHUB_ENV"
             echo "::warning::No DATABASE_URL secret. Ephemeral SQLite smoke only."
           fi
 
+      - uses: actions/setup-node@v4
+        if: env.SKIP_CRAWL != 'true'
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+        if: env.SKIP_CRAWL != 'true'
+
       - name: Configure Prisma provider
+        if: env.SKIP_CRAWL != 'true'
         run: npx tsx scripts/configure-db-provider.ts
 
       - name: Generate Prisma client
+        if: env.SKIP_CRAWL != 'true'
         run: npx prisma generate
 
       - name: Smoke seed (ephemeral SQLite only)
-        if: env.DB_MODE == 'sqlite-smoke'
+        if: env.SKIP_CRAWL != 'true' && env.DB_MODE == 'sqlite-smoke'
         run: |
           npx prisma db push
           npm run db:seed
 
       - name: Crawl local publications
+        if: env.SKIP_CRAWL != 'true'
         env:
           CRAWL_CONCURRENCY: "6"
         run: |
@@ -118,9 +128,14 @@ jobs:
             echo "## Local newspaper crawl"
             echo ""
             echo "Rate limits: concurrency 6, ≥1.5s between hits on the same host, robots.txt respected."
-            echo "Secrets: hosted \`DATABASE_URL\` (required for schedule). No extra crawl secrets."
+            echo "Secrets: hosted \`DATABASE_URL\` (required for a live scheduled crawl). No extra crawl secrets."
+            echo "- Event: \`${{ github.event_name }}\`"
+            echo "- DB mode: \`${DB_MODE:-unknown}\`"
+            echo "- Skip: \`${SKIP_CRAWL:-false}\`"
             echo ""
-            if [ -f crawl-out.json ]; then
+            if [ "${SKIP_CRAWL:-false}" = "true" ]; then
+              echo "Skipped successfully: no DATABASE_URL secret on a scheduled run."
+            elif [ -f crawl-out.json ]; then
               echo '```json'
               tail -n 80 crawl-out.json
               echo '```'
