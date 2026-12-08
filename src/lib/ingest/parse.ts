@@ -1,6 +1,7 @@
 import type { NewsItem } from "./news";
 import type { SeedIncident, Severity } from "../types";
 import { geocodeIncident, offsetCoord } from "../geo";
+import { finalizeIncidentQuality } from "./quality";
 
 const STATE_RE: [RegExp, string, SeedIncident["country"]][] = [
   [/\bAlaska\b/i, "AK", "US"],
@@ -31,8 +32,12 @@ const STATE_RE: [RegExp, string, SeedIncident["country"]][] = [
 ];
 
 function inferSeverity(text: string): Severity {
-  if (/\b(killed|dead|dies|fatal|fatally)\b/i.test(text)) return "fatal";
-  if (/\b(injur|maul|gored|trampled|hospital|bitten|wound)\b/i.test(text)) return "injury";
+  if (/\b(killed|dead|dies|fatal|fatally)\b/i.test(text) && !/\b(survived|survives|recovering)\b/i.test(text)) {
+    return "fatal";
+  }
+  if (/\b(injur|maul|gored|trampled|hospital|bitten|wound|survived|survives|survivor)\b/i.test(text)) {
+    return "injury";
+  }
   if (/\b(home|cabin|property|break-in|livestock|pet)\b/i.test(text)) return "property";
   return "near_miss";
 }
@@ -75,10 +80,8 @@ export function heuristicParse(item: NewsItem): SeedIncident {
     /\b(?:in|near|outside)\s+([A-Z][A-Za-z]+(?:\s[A-Z][A-Za-z]+)?)/,
   );
   const city = cityMatch?.[1] ?? null;
-  const geo = offsetCoord(geocodeIncident({ city, ...loc }), item.title);
-  const occurredAt = item.isoDate ? item.isoDate.slice(0, 10) : null;
-
-  return {
+  const publishedAt = item.isoDate ? item.isoDate.slice(0, 10) : null;
+  const draft: SeedIncident = {
     title: item.title.slice(0, 180),
     species: item.species,
     subspecies: /grizzly|brown bear/i.test(blob)
@@ -90,14 +93,16 @@ export function heuristicParse(item: NewsItem): SeedIncident {
           : /cougar|mountain lion/i.test(blob)
             ? "cougar"
             : null,
-    occurredAt,
-    datePrecision: occurredAt ? "exact" : "unknown",
-    dateDisplay: occurredAt ?? "Date unknown",
+    occurredAt: publishedAt,
+    publishedAt,
+    dateEstimated: Boolean(publishedAt),
+    datePrecision: publishedAt ? "unknown" : "unknown",
+    dateDisplay: publishedAt ?? "Date unknown",
     city,
     stateProvince: loc.stateProvince,
     country: loc.country,
-    lat: geo.lat,
-    lng: geo.lng,
+    lat: null,
+    lng: null,
     severity: inferSeverity(blob),
     summary: (item.contentSnippet ?? item.title).slice(0, 900),
     sourceType: "news",
@@ -112,6 +117,9 @@ export function heuristicParse(item: NewsItem): SeedIncident {
       },
     ],
   };
+  const finalized = finalizeIncidentQuality(draft);
+  const geo = offsetCoord(geocodeIncident(finalized), item.title);
+  return { ...finalized, lat: geo.lat, lng: geo.lng };
 }
 
 /** @deprecated Use `enrichWithLocalLLM` from `src/lib/llm/client`. Kept as a SeedIncident-only wrapper. */

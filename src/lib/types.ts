@@ -65,12 +65,16 @@ export type SeedIncident = {
   species: Species;
   subspecies?: string | null;
   occurredAt?: string | null;
+  publishedAt?: string | null;
+  dateEstimated?: boolean;
   datePrecision?: DatePrecision;
   dateDisplay?: string | null;
   city?: string | null;
   region?: string | null;
   stateProvince?: string | null;
   country: Country;
+  victimName?: string | null;
+  victimAge?: number | null;
   lat?: number | null;
   lng?: number | null;
   severity: Severity;

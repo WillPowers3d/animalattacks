@@ -9,6 +9,8 @@ export type LandmarkPlace = {
 };
 
 const LANDMARKS: [RegExp, LandmarkPlace][] = [
+  [/\bCinnabar(?:\s+Basin)?\b/i, { city: "Gardiner", stateProvince: "MT", country: "US" }],
+  [/\bGardiner\b.{0,60}\b(Montana|\bMT\b|Yellowstone|Park County)|(?:Montana|Yellowstone|Park County).{0,60}\bGardiner\b/i, { city: "Gardiner", stateProvince: "MT", country: "US" }],
   [/Glacier(?:\s+National(?:\s+Park)?|\s+NP)\b/i, { city: "Glacier", stateProvince: "MT", country: "US" }],
   [/Yellowstone(?:\s+National(?:\s+Park)?)?\b/i, { city: "Yellowstone", stateProvince: "WY", country: "US" }],
   [/Grand Teton(?:s|\s+National(?:\s+Park)?)?\b/i, { city: "Jackson", stateProvince: "WY", country: "US" }],

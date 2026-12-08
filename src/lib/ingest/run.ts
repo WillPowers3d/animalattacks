@@ -4,6 +4,7 @@ import { NEWS_QUERIES, fetchNewsItems } from "./news";
 import { createFacebookFetcher, facebookToIncident } from "./facebook";
 import {
   abandonStaleIngestRuns,
+  attachSources,
   cheapDuplicateExists,
   findExistingIncident,
   persistIncident,
@@ -25,7 +26,7 @@ export type IngestResult = {
   dryRun: boolean;
   errors: string[];
   warnings: string[];
-  samples: { title: string; url: string; action: string }[];
+  samples: { title: string; url: string; action: string; reason?: string; incidentId?: string }[];
   facebookMode: "live" | "mock" | "skip";
   llm: {
     mode: LlmSession["mode"];
@@ -107,11 +108,13 @@ export async function runIngest(opts: IngestOptions = {}): Promise<IngestResult>
       },
       {
         cheapDuplicateExists,
-        fuzzyExists: async (inc) => Boolean(await findExistingIncident(inc)),
-        enrich: (inc) => enrichIncident(inc, llm),
-        persist: async (inc) => {
-          await persistIncident(inc);
+        findExisting: async (inc) => {
+          const row = await findExistingIncident(inc);
+          return row ? { id: row.id, slug: row.slug, reason: "event-match" } : null;
         },
+        enrich: (inc) => enrichIncident(inc, llm),
+        persistNew: async (inc) => persistIncident(inc),
+        attachSources,
         seen,
       },
     );
@@ -141,11 +144,25 @@ export async function runIngest(opts: IngestOptions = {}): Promise<IngestResult>
         const inc = facebookToIncident(post);
         if (!inc) {
           skipped += 1;
+          samples.push({
+            title: post.message.slice(0, 120),
+            url: post.permalink,
+            action: "irrelevant",
+            reason: "not-an-attack",
+          });
           continue;
         }
         const exists = await findExistingIncident(inc);
         if (exists) {
           skipped += 1;
+          if (!dryRun) await attachSources(exists.id, inc.sources);
+          samples.push({
+            title: inc.title,
+            url: inc.sources[0]?.url ?? "",
+            action: "duplicate-of",
+            reason: "event-match",
+            incidentId: exists.id,
+          });
           continue;
         }
         if (!dryRun) await persistIncident(inc);
@@ -153,7 +170,8 @@ export async function runIngest(opts: IngestOptions = {}): Promise<IngestResult>
         samples.push({
           title: inc.title,
           url: inc.sources[0]?.url ?? "",
-          action: dryRun ? "dry-fb" : "upsert-fb",
+          action: "new",
+          reason: dryRun ? "dry-fb" : "created",
         });
       }
     }
@@ -195,7 +213,7 @@ export async function runIngest(opts: IngestOptions = {}): Promise<IngestResult>
     dryRun,
     errors,
     warnings,
-    samples: samples.slice(0, 40),
+    samples: samples,
     facebookMode,
     llm: {
       mode: llm.mode,

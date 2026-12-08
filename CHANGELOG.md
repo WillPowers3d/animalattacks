@@ -2,6 +2,18 @@
 
 Features shipped across the stacked PRs. Merge order: **#1 → #5**, then the overnight PR, then daily-ingest.
 
+## Unreleased — incident data quality
+
+- **Event-level news dedupe:** match on species + nearby place (park vs town) + ±10-day incident-date window + victim name/age/descriptors. Duplicate articles attach as extra `Source` rows instead of new incidents.
+- **Severity sanity:** survived / recovering / hospitalized / critical-condition / maul cannot be `fatal` unless the text reports a human death. Enforced in the LLM prompt and in code after the LLM.
+- **Dates:** `occurredAt` is the attack date; new nullable `publishedAt` holds the article date. Fallback to publish date is marked `dateEstimated`. Heuristic resolves “on Saturday” / “Nov. 28”.
+- **State:** attack location, not hospital/hometown (Utah treatment of a Montana mauling stays MT).
+- **RSS:** Google News queries append `when:14d`.
+- **Reports:** every item’s decision (`new` / `duplicate-of <id>` / `skipped-prefilter` / `irrelevant`) is kept in the JSON report.
+- **Cleanup:** `npm run dedupe:merge` dry-run by default; `--apply` requires `--backup-confirmed`.
+- **Digest Action:** scheduled runs skip with `::notice::` when `DATABASE_URL` is unset (same as ingest.yml).
+- **CI build:** self-host Source Serif 4 / Source Sans 3 / IBM Plex Mono latin files via `next/font/local` so production build does not fetch fonts.googleapis.com (Google’s CSS now uses `kit=` URLs that `next/font/google` cannot parse).
+
 ## Unreleased — daily incident ingest
 
 - **Desktop timer:** user systemd units `aa-daily-ingest.service` / `.timer` (06:30 America/Chicago, `Persistent=true`) plus wrapper and install notes in `deploy/wtpai1/`. Dedicated `origin/main` worktree; secrets in `~/.config/animalattacks/ingest.env`.

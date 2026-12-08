@@ -31,6 +31,8 @@ async function upsertIncident(inc: SeedIncident) {
     species: inc.species,
     subspecies: inc.subspecies ?? null,
     occurredAt: inc.occurredAt ? new Date(inc.occurredAt) : null,
+    publishedAt: inc.publishedAt ? new Date(inc.publishedAt) : null,
+    dateEstimated: inc.dateEstimated ?? null,
     datePrecision: inc.datePrecision ?? "unknown",
     dateDisplay: inc.dateDisplay ?? null,
     city: inc.city ?? null,

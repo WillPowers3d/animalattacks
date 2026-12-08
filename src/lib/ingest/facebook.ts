@@ -2,6 +2,7 @@ import type { SeedIncident } from "../types";
 import { geocodeIncident, offsetCoord } from "../geo";
 import { inferLandmarkPlace } from "../publications/landmarks";
 import { matchAnimalAttack } from "../publications/match";
+import { finalizeIncidentQuality } from "./quality";
 
 export type FacebookPost = {
   id: string;
@@ -256,12 +257,15 @@ export function facebookToIncident(post: FacebookPost): SeedIncident | null {
   const species = hit.species === "other" ? "bear" : hit.species;
   const loc = inferFacebookLocation(text);
   const geo = offsetCoord(geocodeIncident(loc), post.id);
-  return {
+  const publishedAt = post.createdTime.slice(0, 10);
+  return finalizeIncidentQuality({
     title: text.slice(0, 120),
     species,
-    occurredAt: post.createdTime.slice(0, 10),
-    datePrecision: "exact",
-    dateDisplay: post.createdTime.slice(0, 10),
+    occurredAt: publishedAt,
+    publishedAt,
+    dateEstimated: true,
+    datePrecision: "unknown",
+    dateDisplay: publishedAt,
     city: loc.city,
     stateProvince: loc.stateProvince,
     country: loc.country,
@@ -284,5 +288,5 @@ export function facebookToIncident(post: FacebookPost): SeedIncident | null {
         publisher: "Facebook",
       },
     ],
-  };
+  });
 }

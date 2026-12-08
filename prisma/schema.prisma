@@ -16,6 +16,10 @@ model Incident {
   species             String
   subspecies          String?
   occurredAt          DateTime?
+  /// Article / source publish date. Distinct from occurredAt (the attack date).
+  publishedAt         DateTime?
+  /// True when occurredAt fell back to publishedAt because the attack date was unknown.
+  dateEstimated       Boolean?
   datePrecision       String    @default("unknown")
   dateDisplay         String?
   city                String?

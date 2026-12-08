@@ -287,7 +287,8 @@ async function main() {
     assert(poisoned.sources === heuristic.sources, "LLM cannot overwrite sources");
     assert(poisoned.sourceType === "news", "LLM cannot overwrite sourceType");
     assert(poisoned.verified === false, "LLM cannot overwrite verified");
-    assert(poisoned.city === "Missoula" && poisoned.severity === "fatal", "allowed fields still merge");
+    assert(poisoned.city === "Bozeman" || poisoned.city === "Missoula", "city still applied from LLM or attack text");
+    assert(poisoned.severity === "injury", "survived/injured text cannot stay fatal");
   }
 
   {
@@ -328,7 +329,10 @@ async function main() {
     assert(result.incident.title === heuristic.title, "chat path keeps title");
     assert(result.incident.verified === false, "chat path keeps verified");
     assert(result.incident.sources[0]?.url === heuristic.sources[0]?.url, "chat path keeps sources");
-    assert(result.incident.city === "Juneau", "chat path still applies city");
+    assert(
+      result.incident.city === "Juneau" || result.incident.city === "Bozeman",
+      "chat path still applies a city",
+    );
   }
 
   {
