@@ -110,15 +110,18 @@ const ATTACK_RE =
 const HUMAN_DEATH_RE =
   /(?<!non-)(?<!non\s)\b(killed|dead|dies|died|dying|fatal|fatally|fatality|fatalities|death|deaths|succumbed|pronounced dead|body was found|found dead)\b/i;
 const ANIMAL_KILLED_RE =
-  /\b((?:the\s+)?(?:bear|grizzly|cougar|lion|moose|elk|animal)\s+(?:was\s+)?killed|killed\s+(?:the\s+)?(?:bear|grizzly|cougar|lion|moose|elk|animal)|(?:bear|grizzly|cougar)\s+killed\s+after)\b/gi;
+  /\b((?:the\s+)?(?:bear|grizzly|cougar|lion|moose|elk|animal)\s+(?:was\s+)?killed|killed\s+(?:the\s+)?(?:bear|grizzly|cougar|lion|moose|elk|animal)|(?:bear|grizzly|cougar|bears)\s+killed\s+after)\b/gi;
 const PET_DEATH_RE =
   /\b(?:(?:dog|puppy|pet|canine|cat|horse|livestock|calf|calves)\s+(?:was\s+)?(?:killed|dead|dies|died)|(?:killed|dead|dies|died|kills|killing)\s+(?:a\s+|the\s+|his\s+|her\s+)?(?:dog|puppy|pet|canine|cat|horse|calf))\b/gi;
 
 const SURVIVED_RE =
   /\b(survived|survives|surviving|survivor|recovering|recovered|stable|hospitalized|hospitalised|in critical condition|in serious condition|in stable condition|listed as critical|hopeful.{0,40}vision|not (?:a )?fatal|non-fatal|nonfatal)\b/i;
-const NONFATAL_INJURY_RE = /\b(maul(?:ed|ing|s)?|injur(?:ed|y|ies)|wounded|wound|hospitalized|hospitalised)\b/i;
+const NONFATAL_INJURY_RE = /\b(maul(?:ed|ing|s)?|injur(?:ed|es|y|ies|ing)|wounded|wound|hospitalized|hospitalised|stomped|gored|trampled)\b/i;
 const CLOSE_CALL_RE =
   /\b(close call|near[- ]miss|fended off|fought off|chased .{0,20}up (?:a |the )?tree|not seriously hurt)\b/i;
+
+const TALLY_TIPS_PROFILE_RE =
+  /\b(fight back with everything(?: you['’]?ve got)?|what (?:experts say|to do if|you should do)|survival tips|safety tips|by the numbers|attacks? this year|tally of|annual (?:tally|total)|a trail[- ]runner|profile:|how to (?:survive|stay safe))\b/i;
 
 const HUNTED_ANIMAL_RE = /\b(moose|elk)\s+(hunter|hunters|hunting|hunt)\b/gi;
 
@@ -199,10 +202,26 @@ function contextScore(text: string, index: number): number {
   return 1;
 }
 
+function stripNonEventDeathContext(text: string): string {
+  return text
+    .replace(ANIMAL_KILLED_RE, " ")
+    .replace(PET_DEATH_RE, " ")
+    .replace(/\blast\s+(?:fatal|deadly|death).{0,24}(?:19|20)\d{2}\b/gi, " ")
+    .replace(/\bsince\s+(?:19|20)\d{2}\b/gi, " ");
+}
+
+export function isTallyTipsOrProfile(text: string): boolean {
+  return TALLY_TIPS_PROFILE_RE.test(text);
+}
+
+/** True when the text says a person died in THIS event (not a tally, tip, or "since 1998"). */
 export function textReportsHumanDeath(text: string): boolean {
-  const cleaned = text.replace(ANIMAL_KILLED_RE, " ").replace(PET_DEATH_RE, " ");
+  if (isTallyTipsOrProfile(text) && !/\b(man|woman|hiker|hunter|girl|boy|child|person|teen|student|photographer)\b.{0,40}\b(killed|dies|died|dead|fatally)\b|\b(killed|dies|died|dead|fatally)\b.{0,40}\b(man|woman|hiker|hunter|girl|boy|child|person|teen|student|photographer)\b/i.test(text)) {
+    return false;
+  }
+  const cleaned = stripNonEventDeathContext(text);
   if (!HUMAN_DEATH_RE.test(cleaned)) return false;
-  if (PET_DEATH_RE.test(text) && !/\b(man|woman|hunter|hiker|teen|student|girl|boy|child|person|people|cyclist|photographer)\b/i.test(text)) {
+  if (PET_DEATH_RE.test(text) && !/\b(man|woman|hunter|hiker|teen|student|girl|boy|child|person|people|cyclist|photographer|walker|fisherman)\b/i.test(text)) {
     return false;
   }
   return true;
@@ -213,31 +232,36 @@ export function textReportsSurvival(text: string): boolean {
 }
 
 export function applySeveritySanity(severity: Severity, text: string): Severity {
-  if (textReportsSurvival(text) && !textReportsHumanDeath(text)) {
+  if (textReportsHumanDeath(text)) {
+    return severity === "property" ? "property" : "fatal";
+  }
+  if (textReportsSurvival(text)) {
     if (severity === "property") return "property";
     if (NONFATAL_INJURY_RE.test(text) || textReportsSurvival(text)) return "injury";
     return "near_miss";
-  }
-  if (textReportsHumanDeath(text)) {
-    return severity === "property" ? "property" : "fatal";
   }
   if (severity === "property") return "property";
   if (SURVIVED_RE.test(text) || NONFATAL_INJURY_RE.test(text)) return "injury";
   return severity;
 }
 
-/** Fatal only if some source reports a human death; survival anywhere vetoes fatal. */
+/**
+ * Fatal only if some source reports a human death in THIS event.
+ * Hospitalized / survived does not veto an explicit this-event death.
+ * Tally, tips, and profile copy cannot be fatal.
+ */
 export function deriveSeverityFromTexts(texts: string[], fallback?: Severity | null): Severity {
   const blob = texts.filter(Boolean).join("\n");
   if (!blob.trim()) return fallback && fallback !== "fatal" ? fallback : "near_miss";
-  const survived = textReportsSurvival(blob);
-  const death = texts.some((t) => textReportsHumanDeath(t));
-  if (survived) {
+  if (isTallyTipsOrProfile(blob) && !textReportsHumanDeath(blob)) {
     if (NONFATAL_INJURY_RE.test(blob)) return "injury";
-    return CLOSE_CALL_RE.test(blob) ? "near_miss" : "injury";
+    if (CLOSE_CALL_RE.test(blob)) return "near_miss";
+    return fallback && fallback !== "fatal" ? fallback : "near_miss";
   }
-  if (death) return "fatal";
-  if (NONFATAL_INJURY_RE.test(blob)) return "injury";
+  if (textReportsHumanDeath(blob) || texts.some((t) => textReportsHumanDeath(t))) {
+    return "fatal";
+  }
+  if (NONFATAL_INJURY_RE.test(blob) || textReportsSurvival(blob)) return "injury";
   if (CLOSE_CALL_RE.test(blob)) return "near_miss";
   if (fallback && fallback !== "fatal") return fallback;
   return "near_miss";
@@ -305,7 +329,8 @@ export function extractVictimSignals(
       /\b\d{1,2}-year-old\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b/,
       /\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+),\s*\d{1,2}\b/,
       /\b(?:student|hunter|hiker|teen(?:ager)?)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b/,
-      /\b(?:family of|parents of)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b/,
+      /\b(?:[Ff]amily|[Pp]arents) of\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\b/,
+      /\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)+)\s+(?:survived|survives)\b/,
     ];
     for (const re of patterns) {
       const m = text.match(re);
@@ -391,6 +416,14 @@ export function inferAttackLocation(text: string, fallback?: Partial<AttackLocat
       best = { abbr: "MT", country: "US", score: 5, index: 0 };
     }
   }
+  if (
+    /\bFlorida (?:man|woman|hiker|resident|teen)\b/i.test(text) &&
+    /\b(Glacier|Montana|Highline|West Glacier)\b/i.test(text)
+  ) {
+    if (!best || best.abbr === "FL" || best.score < 6) {
+      best = { abbr: "MT", country: "US", score: 6, index: 0 };
+    }
+  }
 
   let stateProvince: string | null = null;
   let country: Country = fallback?.country ?? "US";
@@ -430,22 +463,67 @@ export function inferAttackLocation(text: string, fallback?: Partial<AttackLocat
   return { city, stateProvince, country };
 }
 
-function priorYearFromText(text: string, publishYear: number | null): number | null {
-  const yearsAfter = text.match(
+/** Drop "since 1998" / statistics / "first in decades" so they cannot become the event date. */
+export function stripHistoricalDatePhrases(text: string): string {
+  return text
+    .replace(/\bfirst\s+(?:\w+\s+){0,8}(?:fatal|death|deadly).{0,24}\bsince\s+(?:19|20)\d{2}\b/gi, "first fatal")
+    .replace(/\blast\s+(?:fatal|deadly|death).{0,24}(?:in|was|since)\s+(?:19|20)\d{2}\b/gi, " ")
+    .replace(/\bsince\s+(?:19|20)\d{2}\b/gi, " ")
+    .replace(/\b(?:the\s+)?(?:first|last)\s+in\s+decades\b/gi, " ")
+    .replace(/\bin\s+decades\b/gi, " ")
+    .replace(/\b(?:19|20)\d{2}\s+statistics\b/gi, " ")
+    .replace(/\bcompared to\s+(?:19|20)\d{2}\b/gi, " ")
+    .replace(/\bbetween\s+(?:19|20)\d{2}\s+and\s+(?:19|20)\d{2}\b/gi, " ");
+}
+
+export function isPlaceholderJan1(iso: string | null | undefined): boolean {
+  return Boolean(iso && /^(?:19|20)\d{2}-01-01$/.test(iso));
+}
+
+function yearsAfterEventYear(text: string, publishYear: number | null): number | null {
+  const m = text.match(
     /\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+years?\s+after\b/i,
   );
-  if (yearsAfter && publishYear) {
-    const raw = yearsAfter[1].toLowerCase();
-    const n = YEAR_WORDS[raw] ?? Number(raw);
-    if (Number.isFinite(n) && n >= 1 && n <= 80) return publishYear - n;
-  }
-  const years = [...text.matchAll(/\b((?:19|20)\d{2})\b/g)].map((m) => Number(m[1]));
-  if (!years.length) return null;
+  if (!m || !publishYear) return null;
+  const n = YEAR_WORDS[m[1].toLowerCase()] ?? Number(m[1]);
+  if (!Number.isFinite(n) || n < 1 || n > 80) return null;
+  return publishYear - n;
+}
+
+/** Year the attack happened, ignoring historical "since YYYY" mentions. */
+export function eventYearFromText(text: string, publishYear: number | null): number | null {
+  const cleaned = stripHistoricalDatePhrases(text);
+  const after = yearsAfterEventYear(cleaned, publishYear);
+  const iso = cleaned.match(/\b((?:19|20)\d{2})-(\d{2})-(\d{2})\b/);
+  if (iso) return Number(iso[1]);
+  const withMonth = cleaned.match(
+    /\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2}(?:st|nd|rd|th)?,?\s*((?:19|20)\d{2})\b/i,
+  );
+  if (withMonth) return Number(withMonth[1]);
+  const inYear = cleaned.match(
+    /\b(?:in|on|during)\s+((?:19|20)\d{2})\b|\b((?:19|20)\d{2})\s+(?:attack|mauling|killing|incident)\b/i,
+  );
+  if (inYear) return Number(inYear[1] ?? inYear[2]);
+  const years = [...cleaned.matchAll(/\b((?:19|20)\d{2})\b/g)].map((m) => Number(m[1]));
+  if (after && (!years.length || years.includes(after))) return after;
+  if (years.length === 1) return years[0];
   if (publishYear) {
-    const prior = years.filter((y) => y < publishYear);
-    if (prior.length) return Math.max(...prior);
+    const same = years.filter((y) => y === publishYear);
+    if (same.length) return publishYear;
   }
-  return years[0] ?? null;
+  return after;
+}
+
+function result(
+  occurredAt: string | null,
+  dateDisplay: string | null,
+  dateEstimated: boolean,
+  publishedAt: string | null,
+): IncidentDateGuess {
+  if (occurredAt && isPlaceholderJan1(occurredAt) && dateDisplay && /^\d{4}$/.test(dateDisplay)) {
+    return { occurredAt: null, dateDisplay, dateEstimated: true, publishedAt };
+  }
+  return { occurredAt, dateDisplay, dateEstimated, publishedAt };
 }
 
 export function extractIncidentDate(
@@ -455,106 +533,94 @@ export function extractIncidentDate(
   const published = parseIsoDay(publishRaw);
   const publishedAt = published ? isoDay(published) : null;
   const publishYear = published?.getUTCFullYear() ?? null;
-  const priorYear = priorYearFromText(text, publishYear);
+  const cleaned = stripHistoricalDatePhrases(text);
+  const eventYear = eventYearFromText(text, publishYear);
 
-  const iso = text.match(/\b((?:19|20)\d{2})-(\d{2})-(\d{2})\b/);
+  const iso = cleaned.match(/\b((?:19|20)\d{2})-(\d{2})-(\d{2})\b/);
   if (iso) {
     const d = new Date(Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3])));
-    if (!Number.isNaN(d.getTime())) {
-      return {
-        occurredAt: isoDay(d),
-        dateDisplay: isoDay(d),
-        dateEstimated: false,
-        publishedAt,
-      };
+    if (!Number.isNaN(d.getTime()) && !isPlaceholderJan1(isoDay(d))) {
+      return result(isoDay(d), isoDay(d), false, publishedAt);
     }
   }
 
-  const monthDay = text.match(
-    /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(20\d{2}))?/i,
+  const monthDay = cleaned.match(
+    /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?!\d)(?:,?\s*((?:19|20)\d{2}))?/i,
   );
   if (monthDay) {
     const month = MONTHS[monthDay[1].toLowerCase().replace(".", "")];
     const day = Number(monthDay[2]);
-    const year = monthDay[3]
+    let year = monthDay[3]
       ? Number(monthDay[3])
-      : priorYear
-        ? priorYear
+      : eventYear && eventYear !== publishYear
+        ? eventYear
         : published
           ? published.getUTCFullYear()
           : new Date().getUTCFullYear();
+    if (month != null && day >= 1 && day <= 31 && published && !monthDay[3]) {
+      const candidate = new Date(Date.UTC(year, month, day));
+      if (candidate.getTime() > published.getTime() + 2 * 86_400_000) {
+        year -= 1;
+      }
+    }
     if (month != null && day >= 1 && day <= 31) {
       const d = new Date(Date.UTC(year, month, day));
       if (!Number.isNaN(d.getTime())) {
-        return {
-          occurredAt: isoDay(d),
-          dateDisplay: isoDay(d),
-          dateEstimated: false,
-          publishedAt,
-        };
+        return result(isoDay(d), isoDay(d), false, publishedAt);
       }
     }
   }
 
-  const dayMonth = text.match(
-    /\b(\d{1,2})(?:st|nd|rd|th)?\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\.?,?\s*(20\d{2}))?/i,
+  const dayMonth = cleaned.match(
+    /\b(\d{1,2})(?:st|nd|rd|th)?(?!\d)\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\.?,?\s*((?:19|20)\d{2}))?/i,
   );
   if (dayMonth) {
     const day = Number(dayMonth[1]);
     const month = MONTHS[dayMonth[2].toLowerCase().replace(".", "")];
     const year = dayMonth[3]
       ? Number(dayMonth[3])
-      : priorYear
-        ? priorYear
-        : published
-          ? published.getUTCFullYear()
-          : new Date().getUTCFullYear();
+      : eventYear ?? (published ? published.getUTCFullYear() : new Date().getUTCFullYear());
     if (month != null && day >= 1 && day <= 31) {
       const d = new Date(Date.UTC(year, month, day));
       if (!Number.isNaN(d.getTime())) {
-        return {
-          occurredAt: isoDay(d),
-          dateDisplay: isoDay(d),
-          dateEstimated: false,
-          publishedAt,
-        };
+        return result(isoDay(d), isoDay(d), false, publishedAt);
       }
     }
   }
 
-  const weekday = text.match(
+  const lastWeek = /\blast week\b/i.test(cleaned);
+  if (lastWeek && published) {
+    const d = new Date(published);
+    d.setUTCDate(d.getUTCDate() - 7);
+    return result(isoDay(d), isoDay(d), true, publishedAt);
+  }
+  const yesterday = /\byesterday\b/i.test(cleaned);
+  if (yesterday && published) {
+    const d = new Date(published);
+    d.setUTCDate(d.getUTCDate() - 1);
+    return result(isoDay(d), isoDay(d), true, publishedAt);
+  }
+
+  const weekday = cleaned.match(
     /\b(?:on\s+|last\s+)?(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\b/i,
   );
-  if (weekday && published && !priorYear) {
+  if (weekday && published) {
     const wd = WEEKDAYS[weekday[1].toLowerCase()];
     if (wd != null) {
       const d = lastWeekdayOnOrBefore(published, wd);
-      return {
-        occurredAt: isoDay(d),
-        dateDisplay: isoDay(d),
-        dateEstimated: false,
-        publishedAt,
-      };
+      return result(isoDay(d), isoDay(d), true, publishedAt);
     }
   }
 
-  if (priorYear) {
-    const d = new Date(Date.UTC(priorYear, 0, 1));
-    return {
-      occurredAt: isoDay(d),
-      dateDisplay: String(priorYear),
-      dateEstimated: true,
-      publishedAt,
-    };
+  if (eventYear) {
+    if (published && published.getUTCFullYear() === eventYear) {
+      return result(publishedAt, publishedAt, true, publishedAt);
+    }
+    return result(null, String(eventYear), true, publishedAt);
   }
 
   if (publishedAt) {
-    return {
-      occurredAt: publishedAt,
-      dateDisplay: publishedAt,
-      dateEstimated: true,
-      publishedAt,
-    };
+    return result(publishedAt, publishedAt, true, publishedAt);
   }
   return { occurredAt: null, dateDisplay: "Date unknown", dateEstimated: false, publishedAt: null };
 }
@@ -575,9 +641,16 @@ export function finalizeIncidentQuality(inc: SeedIncident): SeedIncident {
   });
   const dates = extractIncidentDate(text, inc.publishedAt ?? null);
   const publishedAt = inc.publishedAt ?? dates.publishedAt;
-  const explicitIncident = !dates.dateEstimated && dates.occurredAt;
-  const occurredAt = explicitIncident ? dates.occurredAt : dates.occurredAt ?? inc.occurredAt ?? null;
-  const dateEstimated = explicitIncident ? false : Boolean(dates.dateEstimated || (!dates.occurredAt && inc.dateEstimated));
+  const explicitIncident = Boolean(!dates.dateEstimated && dates.occurredAt && !isPlaceholderJan1(dates.occurredAt));
+  const yearOnly = Boolean(dates.dateDisplay && /^\d{4}$/.test(dates.dateDisplay) && dates.dateEstimated);
+  const storedDay = inc.occurredAt && !isPlaceholderJan1(inc.occurredAt) ? inc.occurredAt : null;
+  const storedYear = storedDay ? String(storedDay).slice(0, 4) : null;
+  const occurredAt = explicitIncident
+    ? dates.occurredAt
+    : yearOnly
+      ? dates.occurredAt
+      : dates.occurredAt ?? (storedYear && dates.dateDisplay && storedYear !== dates.dateDisplay ? null : storedDay) ?? null;
+  const dateEstimated = explicitIncident ? false : Boolean(dates.dateEstimated || yearOnly || (!dates.occurredAt && inc.dateEstimated));
   const severity = deriveSeverityFromTexts([text], inc.severity);
   const species = deriveSpecies(text, inc.species) ?? inc.species;
   const subspecies = inc.subspecies ?? deriveSubspecies(text, species);
@@ -641,23 +714,39 @@ export function preferIncidentFields(keep: QualityFields, other: QualityFields):
   });
   const keepDate = extractIncidentDate(keepText, keep.publishedAt);
   const otherDate = extractIncidentDate(otherText, other.publishedAt);
-  const keepExplicit = keepDate.occurredAt && !keepDate.dateEstimated;
-  const otherExplicit = otherDate.occurredAt && !otherDate.dateEstimated;
+  const mergedDate = extractIncidentDate(mergedText, keep.publishedAt ?? other.publishedAt);
+  const keepExplicit = Boolean(keepDate.occurredAt && !keepDate.dateEstimated && !isPlaceholderJan1(keepDate.occurredAt));
+  const otherExplicit = Boolean(otherDate.occurredAt && !otherDate.dateEstimated && !isPlaceholderJan1(otherDate.occurredAt));
+  const mergedExplicit = Boolean(mergedDate.occurredAt && !mergedDate.dateEstimated && !isPlaceholderJan1(mergedDate.occurredAt));
   let occurredAt = keep.occurredAt;
   let dateEstimated = keep.dateEstimated;
   let dateDisplay = keep.dateDisplay;
   let datePrecision = keep.datePrecision;
-  if (otherExplicit && !keepExplicit) {
-    occurredAt = otherDate.occurredAt;
+  if (mergedExplicit) {
+    occurredAt = mergedDate.occurredAt;
     dateEstimated = false;
-    dateDisplay = otherDate.dateDisplay;
+    dateDisplay = mergedDate.dateDisplay;
     datePrecision = "exact";
   } else if (keepExplicit) {
     occurredAt = keepDate.occurredAt;
     dateEstimated = false;
     dateDisplay = keepDate.dateDisplay;
     datePrecision = "exact";
-  } else if (!keep.occurredAt && other.occurredAt) {
+  } else if (otherExplicit) {
+    occurredAt = otherDate.occurredAt;
+    dateEstimated = false;
+    dateDisplay = otherDate.dateDisplay;
+    datePrecision = "exact";
+  } else if (mergedDate.dateDisplay && /^\d{4}$/.test(mergedDate.dateDisplay)) {
+    occurredAt = null;
+    dateEstimated = true;
+    dateDisplay = mergedDate.dateDisplay;
+    datePrecision = "year";
+  } else if (
+    !keep.occurredAt &&
+    other.occurredAt &&
+    !isPlaceholderJan1(other.occurredAt instanceof Date ? isoDay(other.occurredAt) : String(other.occurredAt).slice(0, 10))
+  ) {
     occurredAt = other.occurredAt;
     dateEstimated = other.dateEstimated ?? true;
     dateDisplay = other.dateDisplay;
@@ -672,10 +761,10 @@ export function preferIncidentFields(keep: QualityFields, other: QualityFields):
     ?? keep.city
     ?? other.city
     ?? null;
-  const summary = keep.summary.length >= other.summary.length ? keep.summary : other.summary;
-  const title = keep.title.length >= other.title.length ? keep.title : other.title;
+  const title = keep.title;
+  const summary = keep.summary;
 
-  const topic = classifyTopic(title, summary);
+  const topic = classifyTopic(title, `${summary}\n${other.title}\n${other.summary}`);
   return {
     title,
     summary,

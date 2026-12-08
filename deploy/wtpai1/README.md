@@ -102,7 +102,7 @@ npm run dedupe:merge -- --apply --backup-confirmed
 npm run dedupe:merge -- --apply --backup-confirmed --remove-non-incidents
 ```
 
-`--apply` without `--backup-confirmed` is refused (exit 2). Default apply flags non-incidents (`topicFlag`) and does not delete them.
+`--apply` without `--backup-confirmed` is refused (exit 2). Default apply flags non-incidents (`topicFlag`) and does not delete them. Source rows are always reattached; if two incidents share a URL, the report logs `duplicateUrlsOnKeep` instead of dropping a Source.
 
 ## Database
 

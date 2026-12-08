@@ -5,13 +5,13 @@ import path from "node:path";
 import { PrismaClient } from "@prisma/client";
 import { processNewsItems } from "../src/lib/ingest/pipeline";
 import { heuristicParse } from "../src/lib/ingest/parse";
-import { applySeveritySanity, deriveSeverityFromTexts, deriveSpecies } from "../src/lib/ingest/quality";
+import { applySeveritySanity, deriveSeverityFromTexts, deriveSpecies, extractIncidentDate } from "../src/lib/ingest/quality";
 import { mergeDuplicateIncidents } from "../src/lib/ingest/merge-duplicates";
 import { createMemorySeenStore } from "../src/lib/ingest/seen";
 import { classifyTopic } from "../src/lib/ingest/topic";
 import type { NewsItem } from "../src/lib/ingest/news";
 import type { SeedIncident } from "../src/lib/types";
-import { sameEvent } from "../src/lib/publications/event-dedupe";
+import { clusterEventsWithMeta, sameEvent } from "../src/lib/publications/event-dedupe";
 
 let failed = 0;
 function assert(cond: unknown, msg: string) {
@@ -132,7 +132,39 @@ const HOAGLIN: NewsItem[] = [
     isoDate: "2026-12-04T12:00:00.000Z",
     source: "AccuWeather",
   }),
+  item({
+    title: "Teen survives grizzly attack near Yellowstone",
+    url: "https://example.net/teen-survives-grizzly",
+    contentSnippet:
+      "A teen survived a Nov. 28 grizzly attack while elk hunting near Gardiner, Montana. Dawson Hoaglin was hospitalized.",
+    isoDate: "2026-12-07T12:00:00.000Z",
+    source: "Wire",
+  }),
+  item({
+    title: "Montana hunter survives grizzly mauling",
+    url: "https://www.theguardian.com/us-news/hoaglin-grizzly",
+    contentSnippet:
+      "Guardian: Dawson Hoaglin survived after a grizzly mauled him on 28 November near Gardiner, Montana, while elk hunting.",
+    isoDate: "2026-12-06T12:00:00.000Z",
+    source: "Guardian",
+  }),
 ];
+
+const WEST_YELLOWSTONE_2023 = item({
+  title: "Man killed in fatal grizzly attack near West Yellowstone",
+  url: "https://example.net/west-yellowstone-2023",
+  contentSnippet: "A man was killed in a fatal grizzly attack near West Yellowstone, Montana, in July 2023.",
+  isoDate: "2023-07-07T12:00:00.000Z",
+  source: "Chronicle",
+});
+
+const YELLOWSTONE_HIKERS_2026 = item({
+  title: "Yellowstone hikers injured after brothers encounter grizzly",
+  url: "https://example.net/yellowstone-hikers-may-2026",
+  contentSnippet: "Two brothers hiking in Yellowstone National Park were injured in a grizzly attack on May 12, 2026.",
+  isoDate: "2026-05-13T12:00:00.000Z",
+  source: "NPS",
+});
 
 const VERMONT = item({
   title: "College student accused of mass terror plot released to Vermont family",
@@ -514,7 +546,8 @@ function testTopicAndSeverityEdges() {
     isoDate: "2025-02-09T12:00:00.000Z",
     species: "moose",
   });
-  assert(old.topicFlag?.startsWith("non_incident"), `retrospective is flagged non-incident (got ${old.topicFlag})`);
+  assert(!old.topicFlag?.startsWith("non_incident"), `musher moose attack is still an incident (got ${old.topicFlag})`);
+  assert(old.occurredAt?.startsWith("2022-02-09"), `years-after keeps Feb 9 2022 (got ${old.occurredAt})`);
   const dated = heuristicParse({
     title: "Alaska man killed photographing moose calves",
     url: "https://example.net/calves-date",
@@ -522,7 +555,12 @@ function testTopicAndSeverityEdges() {
     isoDate: "2026-12-07T12:00:00.000Z",
     species: "moose",
   });
-  assert(dated.occurredAt?.startsWith("2024"), `old-event year 2024 not publish date (got ${dated.occurredAt})`);
+  assert(
+    dated.dateDisplay === "2024" || dated.occurredAt?.startsWith("2024"),
+    `old-event year 2024 not publish date (got ${dated.occurredAt} / ${dated.dateDisplay})`,
+  );
+  assert(dated.occurredAt !== "2024-01-01", "year-only events are not YYYY-01-01 placeholders");
+  assert(dated.occurredAt !== "2026-12-07", "old event is not the 2026 publish date");
 }
 
 function testSeveritySanity() {
@@ -546,6 +584,31 @@ function testSeveritySanity() {
   assert(
     applySeveritySanity("fatal", "Man killed in fatal grizzly attack near West Yellowstone") === "fatal",
     "explicit death stays fatal",
+  );
+  assert(
+    deriveSeverityFromTexts([
+      "Woman killed by cougar near North Bend was hospitalized after the attack",
+    ]) === "fatal",
+    "North Bend cougar death stays fatal even with hospitalized",
+  );
+  assert(
+    deriveSeverityFromTexts([
+      "Bear killed after attack seriously injures girl in Hay River",
+      "Hay River couple fought off bear attacking girl with boots, statue of angel",
+    ]) === "injury",
+    "Hay River girl is injury not near_miss",
+  );
+  assert(
+    deriveSeverityFromTexts(["Anchorage skier injured in moose collision, recovering"]) === "injury",
+    "Anchorage skier injury is not fatal",
+  );
+  assert(
+    deriveSeverityFromTexts(["Boulder hiker injured in moose attack on the trail"]) === "injury",
+    "Boulder hiker injury is not fatal",
+  );
+  assert(
+    deriveSeverityFromTexts(["Fight back with everything you've got if a moose charges, experts say"]) !== "fatal",
+    "survival tips are not fatal",
   );
   const survived = heuristicParse(HOAGLIN[2]);
   assert(survived.severity === "injury", "heuristic survived headline is injury");
@@ -707,16 +770,281 @@ async function testJunkMergeScript() {
   });
 }
 
+function testDatesNeverHistorical() {
+  const glacier = extractIncidentDate(
+    "A Florida hiker was killed May 9 in Glacier National Park, the first fatal attack since 1998.",
+    "2026-05-10T12:00:00.000Z",
+  );
+  assert(glacier.occurredAt === "2026-05-09", `Glacier date is May 9 2026 not 1998 (got ${glacier.occurredAt})`);
+  assert(glacier.occurredAt !== "1998-01-01", "never YYYY-01-01 from since-year");
+  const friday = extractIncidentDate("A moose attacked a cyclist on Friday", "2026-12-07T12:00:00.000Z");
+  assert(friday.dateEstimated === true, "weekday-only date is estimated");
+  assert(friday.occurredAt === "2026-12-04", `Friday before Dec 7 is Dec 4 (got ${friday.occurredAt})`);
+  const lastWeek = extractIncidentDate("The attack happened last week", "2026-12-08T12:00:00.000Z");
+  assert(lastWeek.dateEstimated === true && lastWeek.occurredAt === "2026-12-01", `last week is publish-7d (got ${lastWeek.occurredAt})`);
+}
+
+function testConservativeTopicGate() {
+  const keep = [
+    "Wildlife conflict specialist describes Jasper grizzly attack",
+    "Fisherman attacked by bear on Colorado mountain trail",
+    "Moose attacks dog walker on trail near Winter Park",
+    "Grieving spouse thanks Yukoners after fatal grizzly attack",
+    "Six charges laid in fatal bear attack",
+    "Grizzly attacked a Montana dog walker",
+    "Bears killed after attack near Index",
+    "Niño muere atacado por un puma en Oaxaca",
+    "Urban moose stomps person on Anchorage sidewalk",
+  ];
+  for (const title of keep) {
+    assert(classifyTopic(title, title).isIncident, `keep as incident: ${title}`);
+  }
+  assert(!classifyTopic("College student accused of mass terror plot released to Vermont family", "Williston Vermont").isIncident, "Vermont terror plot is non-incident");
+  assert(!classifyTopic("Moose attacks parked Mercedes in Anchorage", "No one was in the car.").isIncident, "Mercedes still non-incident");
+  assert(!classifyTopic("Ticks found on a moose in Vermont", "").isIncident, "ticks still non-incident");
+  assert(classifyTopic("Moose attacks sled-dog team on Iditarod trail", "A moose attacked a sled-dog team near Anchorage.").isIncident, "sled-dog team is a human incident");
+}
+
+function event(title: string, summary: string, extra?: { occurredAt?: string; publishedAt?: string; species?: string; state?: string }) {
+  return {
+    title,
+    summary,
+    species: extra?.species ?? "bear",
+    country: "US",
+    occurredAt: extra?.occurredAt,
+    publishedAt: extra?.publishedAt,
+    stateProvince: extra?.state,
+  };
+}
+
+function testCrossYearAndMissedDupes() {
+  assert(
+    !sameEvent(
+      event("Estes Park woman injured in elk attack", "An elk attacked a woman in Estes Park in 2011.", { occurredAt: "2011-07-04", species: "elk" }),
+      event("Elk knocks down visitor in Estes Park", "An elk attack in Estes Park in 2024.", { occurredAt: "2024-07-04", species: "elk" }),
+    ).match,
+    "Estes Park elk 2011 vs 2024 stay separate",
+  );
+  assert(
+    !sameEvent(
+      event("Anchorage skier injured by moose", "A skier was injured by a moose in Anchorage in 2020.", { occurredAt: "2020-01-15", species: "moose" }),
+      event("Urban moose stomps person on Anchorage sidewalk", "A moose stomped a person in Anchorage in 2026.", { occurredAt: "2026-12-01", species: "moose" }),
+    ).match,
+    "Anchorage moose 2020 vs 2026 stay separate",
+  );
+  assert(
+    !sameEvent(
+      event("Man killed in fatal grizzly attack near West Yellowstone", "July 2023 fatal near West Yellowstone.", { occurredAt: "2023-07-06" }),
+      event("Family shares update on 19-year-old Dawson Hoaglin after severe bear attack near Gardiner", "Dawson Hoaglin survived a Nov. 28 2026 attack near Gardiner.", { occurredAt: "2026-11-28" }),
+    ).match,
+    "West Yellowstone 2023 fatal stays separate from Hoaglin",
+  );
+  assert(
+    !sameEvent(
+      event("Yellowstone hikers injured after brothers encounter grizzly", "Two brothers injured May 12, 2026 in Yellowstone.", { occurredAt: "2026-05-12" }),
+      event("Family shares update on 19-year-old Dawson Hoaglin after severe bear attack near Gardiner", "Dawson Hoaglin survived Nov. 28 near Gardiner.", { occurredAt: "2026-11-28" }),
+    ).match,
+    "May 2026 Yellowstone hikers stay separate from Hoaglin",
+  );
+  assert(
+    !sameEvent(
+      event("Bear attacks woman in her Durango bedroom", "Durango bedroom attack Nov. 12.", { occurredAt: "2026-11-12" }),
+      event("Bear mauls camper in tent at South Fork campground", "South Fork tent Nov. 11.", { occurredAt: "2026-11-11" }),
+    ).match,
+    "Durango vs South Fork stay separate",
+  );
+  assert(
+    !sameEvent(
+      event("Florida hiker killed in Glacier National Park bear attack", "A Florida hiker was killed May 9 on the Highline Trail in Glacier.", { occurredAt: "2026-05-09" }),
+      event("Columbia Falls woman injured in bear attack", "A woman was injured by a bear in Columbia Falls on April 2.", { occurredAt: "2026-04-02" }),
+    ).match,
+    "Columbia Falls woman stays separate from Glacier Florida hiker",
+  );
+  assert(
+    !sameEvent(
+      event("Florida hiker killed in Glacier National Park bear attack", "Killed May 9 in Glacier NP.", { occurredAt: "2026-05-09" }),
+      event("Hiker injured in June Glacier mauling", "A hiker was injured in a non-fatal Glacier mauling on June 20.", { occurredAt: "2026-06-20" }),
+    ).match,
+    "June Glacier non-fatal stays separate from May 9 fatal",
+  );
+  assert(
+    sameEvent(
+      event("Florida hiker killed in Glacier National Park bear attack", "A Florida hiker was killed May 9 in Glacier National Park.", { occurredAt: "2026-05-09" }),
+      event("Florida man fell 100 feet after Glacier bear attack", "The Florida man fell 100 feet in the May 9 Glacier National Park grizzly attack.", { occurredAt: "2026-05-09" }),
+    ).match,
+    "Florida man fell 100 feet joins the May 9 Glacier cluster",
+  );
+  assert(
+    sameEvent(
+      event("Mother and daughter attacked by grizzly in Bella Coola", "A mother and daughter were attacked June 1 in Bella Coola.", { occurredAt: "2026-06-01", state: "BC" }),
+      event("Nuxalk mother, daughter recovering after bear mauling", "The Bella Coola mother and daughter are recovering from the June 1 grizzly attack.", { occurredAt: "2026-06-01", state: "BC" }),
+    ).match,
+    "Bella Coola mother/daughter variants merge",
+  );
+  assert(
+    !sameEvent(
+      event("Mother and daughter attacked by grizzly in Bella Coola", "Mother and daughter, June 1, Bella Coola.", { occurredAt: "2026-06-01" }),
+      event("Pupils flee as grizzly attacks elementary class in B.C., injuring 11, some critically", "A grizzly attacked an elementary class near Bella Coola, injuring 11.", { occurredAt: "2026-06-01" }),
+    ).match,
+    "Bella Coola school group stays separate from mother/daughter",
+  );
+  assert(
+    !sameEvent(
+      event("Jasper grizzly attack in 2014", "A grizzly attacked a hiker in Jasper in 2014.", { occurredAt: "2014-08-01" }),
+      event("Wildlife conflict specialist describes Jasper grizzly attack", "A 2026 Jasper grizzly attack on a hiker.", { occurredAt: "2026-09-01" }),
+    ).match,
+    "Jasper 2014 vs 2026 stay separate",
+  );
+  assert(
+    !sameEvent(
+      event("Lake Forest mountain lion attack", "A mountain lion attacked in Lake Forest in 2004.", { occurredAt: "2004-01-08", species: "mountain_lion" }),
+      event("Auburn mountain lion attack", "A mountain lion attacked in Auburn in 1994.", { occurredAt: "1994-04-23", species: "mountain_lion" }),
+    ).match,
+    "Lake Forest 2004 vs Auburn 1994 stay separate",
+  );
+}
+
+async function testHoaglinNotMergedWith2023() {
+  const db = memoryDb();
+  await processNewsItems([...HOAGLIN, WEST_YELLOWSTONE_2023, YELLOWSTONE_HIKERS_2026], { enrich: false, dryRun: false, llmConcurrency: 1 }, db.deps);
+  const hoaglin = db.store.filter((r) => /Hoaglin|Gardiner|Cinnabar|face torn off|Yellowstone-area|Teen survives/i.test(`${r.inc.title}\n${r.inc.summary}`));
+  const west = db.store.filter((r) => /West Yellowstone/i.test(`${r.inc.title}\n${r.inc.summary}`) && /2023|killed/i.test(`${r.inc.title}\n${r.inc.summary}`));
+  const hikers = db.store.filter((r) => /brothers/i.test(`${r.inc.title}\n${r.inc.summary}`));
+  assert(hoaglin.length === 1, `Hoaglin still one incident among mixed years (got ${hoaglin.length})`);
+  assert(hoaglin[0].sources.length === HOAGLIN.length, `all Hoaglin sources including People/Guardian/Teen survives (got ${hoaglin[0]?.sources.length})`);
+  assert(hoaglin[0].inc.severity === "injury", `Hoaglin stays injury not fatal from 2023 row (got ${hoaglin[0]?.inc.severity})`);
+  assert(hoaglin[0].inc.occurredAt === "2026-11-28", `Hoaglin date stays 2026-11-28 (got ${hoaglin[0]?.inc.occurredAt})`);
+  assert(!/West Yellowstone/.test(hoaglin[0].inc.summary) || /Gardiner|Hoaglin|Cinnabar/.test(hoaglin[0].inc.summary), "Hoaglin summary is not the 2023 West Yellowstone text");
+  assert(west.length === 1 && west[0].id !== hoaglin[0].id, "2023 West Yellowstone fatal is its own row");
+  assert(hikers.length === 1 && hikers[0].id !== hoaglin[0].id, "May 2026 Yellowstone hikers are their own row");
+}
+
+async function testMissedDupeSets() {
+  const sled = [
+    item({ title: "Moose attacks sled-dog team on Iditarod trail", url: "https://example.net/sled-a", contentSnippet: "A moose attacked a sled-dog team near Anchorage on Feb. 9, 2022.", isoDate: "2022-02-10T12:00:00.000Z", species: "moose" }),
+    item({ title: "Anchorage musher describes moose attack on sled dog team", url: "https://example.net/sled-b", contentSnippet: "The musher said a moose attacked the sled-dog team on February 9, 2022, near Anchorage.", isoDate: "2022-02-11T12:00:00.000Z", species: "moose" }),
+    item({ title: "Sled-dog team injured in Alaska moose attack", url: "https://example.net/sled-c", contentSnippet: "A moose attacked a sled-dog team on Feb. 9, 2022, in Anchorage, Alaska.", isoDate: "2022-02-12T12:00:00.000Z", species: "moose" }),
+  ];
+  const hunter = [
+    item({ title: "Brown bear mauls moose hunter in Alaska", url: "https://example.net/mh-1", contentSnippet: "A brown bear attacked a moose hunter near Fairbanks, Alaska, on Sept. 14, 2026. The hunter survived.", isoDate: "2026-09-15T12:00:00.000Z", species: "moose" }),
+    item({ title: "Alaska moose hunter injured in brown bear attack", url: "https://example.net/mh-2", contentSnippet: "The moose hunter was mauled by a brown bear on September 14, 2026, near Fairbanks.", isoDate: "2026-09-16T12:00:00.000Z", species: "moose" }),
+    item({ title: "Moose hunter survives brown bear mauling in Alaska", url: "https://example.net/mh-3", contentSnippet: "A moose hunter survived after a brown bear attacked him near Fairbanks on Sept. 14, 2026.", isoDate: "2026-09-17T12:00:00.000Z", species: "moose" }),
+    item({ title: "Fairbanks moose hunter recovering after brown bear attack", url: "https://example.net/mh-4", contentSnippet: "The moose hunter recovering in Fairbanks was attacked by a brown bear on Sept. 14, 2026.", isoDate: "2026-09-18T12:00:00.000Z", species: "moose" }),
+  ];
+  const calves = [
+    item({ title: "Alaska man killed photographing moose calves", url: "https://example.net/c1", contentSnippet: "An Alaska man was killed June 2, 2024 while photographing moose calves near Homer.", isoDate: "2024-06-03T12:00:00.000Z", species: "moose" }),
+    item({ title: "Photographer dies after moose attack while photographing moose calves", url: "https://example.net/c2", contentSnippet: "The photographer killed photographing moose calves died June 2, 2024 near Homer.", isoDate: "2024-06-03T12:00:00.000Z", species: "moose" }),
+    item({ title: "Homer man killed by moose while taking photos of calves", url: "https://example.net/c3", contentSnippet: "A Homer man was killed June 2, 2024 taking pictures of calves.", isoDate: "2024-06-04T12:00:00.000Z", species: "moose" }),
+    item({ title: "Moose kills photographer near Homer", url: "https://example.net/c4", contentSnippet: "A moose killed a photographer near Homer on June 2, 2024 while he photographed calves.", isoDate: "2024-06-04T12:00:00.000Z", species: "moose" }),
+    item({ title: "Alaska photographer fatally attacked by moose protecting calves", url: "https://example.net/c5", contentSnippet: "The Alaska photographer was fatally attacked June 2, 2024 by a moose protecting calves near Homer.", isoDate: "2024-06-05T12:00:00.000Z", species: "moose" }),
+    item({ title: "Homer moose calves photographer identified", url: "https://example.net/c6", contentSnippet: "Officials identified the Homer photographer killed June 2, 2024 while photographing moose calves.", isoDate: "2024-06-06T12:00:00.000Z", species: "moose" }),
+  ];
+  const bella = [
+    item({ title: "Mother and daughter attacked by grizzly in Bella Coola", url: "https://example.net/bc1", contentSnippet: "A mother and daughter were attacked by a grizzly in Bella Coola on June 1.", isoDate: "2026-06-02T12:00:00.000Z" }),
+    item({ title: "Bella Coola grizzly injures mom and daughter", url: "https://example.net/bc2", contentSnippet: "A Bella Coola grizzly injured a mother and daughter on June 1.", isoDate: "2026-06-02T12:00:00.000Z" }),
+    item({ title: "Nuxalk mother, daughter recovering after bear mauling", url: "https://example.net/bc3", contentSnippet: "The Nuxalk mother and daughter recovering were attacked June 1 in Bella Coola.", isoDate: "2026-06-03T12:00:00.000Z" }),
+    item({ title: "Two injured in Bella Coola bear attack", url: "https://example.net/bc4", contentSnippet: "A mother and daughter were two injured in a Bella Coola bear attack on June 1.", isoDate: "2026-06-03T12:00:00.000Z" }),
+  ];
+  const db = memoryDb();
+  await processNewsItems([...sled, ...hunter, ...calves, ...bella], { enrich: false, dryRun: false, llmConcurrency: 1 }, db.deps);
+  const sledRows = db.store.filter((r) => /sled|musher/i.test(`${r.inc.title}\n${r.inc.summary}`));
+  const hunterRows = db.store.filter((r) => /moose hunter|brown bear/i.test(`${r.inc.title}\n${r.inc.summary}`));
+  const calfRows = db.store.filter((r) => /calves|Homer/i.test(`${r.inc.title}\n${r.inc.summary}`));
+  const bellaRows = db.store.filter((r) => /Bella Coola|Nuxalk|mother and daughter|mom and daughter/i.test(`${r.inc.title}\n${r.inc.summary}`));
+  assert(sledRows.length === 1 && sledRows[0].sources.length === 3, `sled-dog 3→1 (got ${sledRows.length}/${sledRows[0]?.sources.length})`);
+  assert(!sledRows[0].inc.topicFlag, "sled-dog not flagged non-incident");
+  assert(hunterRows.length === 1 && hunterRows[0].sources.length === 4, `moose hunter 4→1 (got ${hunterRows.length}/${hunterRows[0]?.sources.length})`);
+  assert(hunterRows[0].inc.species === "bear", "moose hunter species is bear");
+  assert(calfRows.length === 1 && calfRows[0].sources.length === 6, `Homer calves 6→1 (got ${calfRows.length}/${calfRows[0]?.sources.length})`);
+  assert(bellaRows.length === 1 && bellaRows[0].sources.length === 4, `Bella Coola mother/daughter 4→1 (got ${bellaRows.length}/${bellaRows[0]?.sources.length})`);
+}
+
+function testClusterVsKeeper() {
+  const rows = [
+    event("Family shares update on 19-year-old Dawson Hoaglin after severe bear attack near Gardiner", "Dawson Hoaglin survived Nov. 28 near Gardiner, Montana.", { occurredAt: "2026-11-28" }),
+    event("Teen survives grizzly attack near Yellowstone", "Dawson Hoaglin survived the Nov. 28 Gardiner attack.", { publishedAt: "2026-12-07" }),
+    event("Man killed in fatal grizzly attack near West Yellowstone", "Fatal July 2023 near West Yellowstone.", { occurredAt: "2023-07-06" }),
+    event("Yellowstone hikers injured after brothers encounter grizzly", "Brothers injured May 12, 2026.", { occurredAt: "2026-05-12" }),
+    event("Estes Park elk attack 2011", "Elk attack Estes Park 2011.", { occurredAt: "2011-08-01", species: "elk" }),
+    event("Estes Park elk attack 2024", "Elk attack Estes Park 2024.", { occurredAt: "2024-08-01", species: "elk" }),
+  ];
+  const clusters = clusterEventsWithMeta(rows);
+  const multi = clusters.filter((c) => c.members.length > 1);
+  assert(
+    multi.every((c) => {
+      const years = new Set(c.derived.map((d) => d.eventYear).filter(Boolean));
+      return years.size <= 1;
+    }),
+    "no cluster mixes event years",
+  );
+  const hoaglin = clusters.find((c) => c.members.some((m) => /Hoaglin/i.test(m.title)));
+  assert(hoaglin && hoaglin.members.length >= 2, "Hoaglin cluster includes follow-ups");
+  assert(hoaglin && hoaglin.members.every((m) => !/West Yellowstone|brothers/i.test(m.title)), "Hoaglin cluster excludes 2023 fatal and May hikers");
+}
+
+async function testDuplicateUrlKept() {
+  await withTempDb(async (db) => {
+    const wiki = "https://en.wikipedia.org/wiki/List_of_fatal_bear_attacks_in_North_America";
+    await db.incident.create({
+      data: {
+        slug: "wiki-a",
+        title: "Family shares update on 19-year-old Dawson Hoaglin after severe bear attack near Gardiner",
+        species: "bear",
+        severity: "injury",
+        summary: "Dawson Hoaglin survived a Nov. 28 grizzly attack near Gardiner, Montana.",
+        sourceType: "news",
+        country: "US",
+        stateProvince: "MT",
+        occurredAt: new Date("2026-11-28"),
+        datePrecision: "exact",
+        dateDisplay: "2026-11-28",
+        externalKey: "wiki-a",
+        sources: { create: [{ url: wiki, title: "Wikipedia list" }] },
+      },
+    });
+    await db.incident.create({
+      data: {
+        slug: "wiki-b",
+        title: "College student mauled by bear while hunting nearly had face torn off, officials say",
+        species: "bear",
+        severity: "injury",
+        summary: "A 19-year-old college student elk hunting near Gardiner, Montana, was mauled by a grizzly on Nov. 28 and survived.",
+        sourceType: "news",
+        country: "US",
+        stateProvince: "MT",
+        occurredAt: new Date("2026-11-28"),
+        datePrecision: "exact",
+        dateDisplay: "2026-11-28",
+        externalKey: "wiki-b",
+        sources: { create: [{ url: wiki, title: "Wikipedia list reprint" }] },
+      },
+    });
+    const applied = await mergeDuplicateIncidents(db, { apply: true });
+    const remaining = await db.incident.findMany({ include: { sources: true } });
+    assert(remaining.length === 1, "wiki copies merge to one incident");
+    assert(remaining[0].sources.length === 2, `both source rows reattached (got ${remaining[0].sources.length})`);
+    assert(applied.duplicateUrlsOnKeep.length >= 1, "duplicate Wikipedia URL is reported");
+    assert(applied.sourcesReattached >= 1, "source reattach count is logged");
+  });
+}
+
 async function main() {
   testSeveritySanity();
   testTopicAndSeverityEdges();
+  testDatesNeverHistorical();
+  testConservativeTopicGate();
+  testCrossYearAndMissedDupes();
+  testClusterVsKeeper();
   await testHoaglinPipeline();
+  await testHoaglinNotMergedWith2023();
   await testFalseMergesAndMisses();
   await testAlaskaAndGlacierDupes();
+  await testMissedDupeSets();
   await testDistinctAttacks();
   await testReportCoverage();
   await testMergeScript();
   await testJunkMergeScript();
+  await testDuplicateUrlKept();
 
   if (failed) {
     console.error(`${failed} incident-quality tests failed`);

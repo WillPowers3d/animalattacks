@@ -5,11 +5,12 @@ Features shipped across the stacked PRs. Merge order: **#1 → #5**, then the ov
 ## Unreleased — incident data quality v2 (follow-up to #10)
 
 - **Re-derive before match:** species, attack state/place, incident date, and severity are recomputed from all source titles/text. Stored fields are not used as match keys. Optional `--llm` on cleanup uses the existing client; matching stays heuristic.
-- **Strong anchors only:** same victim name, or (same species + same specific place / park-or-gateway mapping + dates ±7 days + compatible descriptors). Weak “student/teen/same-state” matches are gone. Durango vs South Fork, yard vs campground, and a Colorado resort teen stay separate.
-- **Union-find clustering:** pairwise strong matches, refused when any pair in the two components conflicts on species/state/date/place. No chaining through the newest member.
-- **Topic gate:** a story must describe an animal attacking/injuring/killing a human (or a close-call on a human). Cars, pets-only, explainers, warnings, retrospectives, and non-animal news are `non_incident`. Ingest prefilter + LLM `isHumanIncident`; cleanup flags (does not delete) unless `--remove-non-incidents`.
-- **Severity:** fatal only if some source reports a **human** death; survival words anywhere across sources veto fatal; otherwise injury if any source reports a human injury.
-- **Old events:** text that dates the attack to a prior year sets `occurredAt` to that year (not the article date).
+- **Strong anchors only:** same victim name, **or** (same species + specific place + explicit event dates within ±7 days + compatible descriptors). Never species+town/park alone. Different towns (Durango vs South Fork, yard vs campground, West Yellowstone vs Gardiner, Columbia Falls vs Glacier NP) stay separate unless a name matches.
+- **Hard date/year/state blocks:** explicit event dates more than ~7 days apart, or different event years, refuse a merge. Estimated publish dates are not event dates. After union-find, every member is re-checked against the cluster keeper.
+- **Topic gate:** never flag if the text describes a person attacked, injured, killed, charged, or stomped (English/Spanish/French, dog walkers, mushers). Flag only when no human victim is involved (parked cars, pets-only, explainers, terror-plot news).
+- **Severity:** fatal only when the text says a person died in **this** event. Hospitalized does not veto an explicit death. Tally/tips/profile copy cannot be fatal. “Fought off” plus injury stays injury, not near_miss.
+- **Dates:** never from “since 1998”, “first in decades”, statistics, or history; never a YYYY-01-01 placeholder. Prefer explicit event date; else publish date minus “Friday” / “last week”, marked `dateEstimated`.
+- **Kept row:** title/summary stay on the keeper; sources are always reattached (duplicate URLs are reported, not dropped).
 - **Cleanup v2:** `npm run dedupe:merge` prints clusters (every title, re-derived fields, matching anchor), field corrections, and flagged non-incidents; writes a JSON report. `--apply --backup-confirmed` merges + corrects; `--remove-non-incidents` is required to delete junk.
 - **Shared matcher** at ingest and cleanup (`sameEvent` / `clusterEvents`).
 - **Schema:** nullable `Incident.topicFlag`. LLM client probe/swap/ladder behavior unchanged.

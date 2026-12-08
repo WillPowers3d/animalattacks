@@ -135,6 +135,7 @@ const PLACE_ALIASES: [RegExp, string][] = [
   [/\bbig\s+sky\b/i, "big sky"],
   [/\bcolumbia\s+falls\b/i, "columbia falls"],
   [/\bwest\s+yellowstone\b/i, "west yellowstone"],
+  [/(?<!\bwest )yellowstone\b/i, "yellowstone"],
   [/\bchoteau\b/i, "choteau"],
   [/\bcody\b/i, "cody"],
   [/\blander\b/i, "lander"],
@@ -148,7 +149,6 @@ const PLACE_ALIASES: [RegExp, string][] = [
   [/\bkalispell\b/i, "kalispell"],
   [/\blivingston\b/i, "livingston"],
   [/\bglacier\s+(national\s+)?park\b/i, "glacier"],
-  [/\byellowstone\b/i, "yellowstone"],
   [/\bsummit\s+lake\b/i, "summit lake"],
   [/\bred\s+river\b/i, "red river"],
   [/\bcedar\s+crest\b/i, "cedar crest"],
@@ -161,9 +161,10 @@ const PLACE_ALIASES: [RegExp, string][] = [
   [/\bmetchosin\b/i, "metchosin"],
 ];
 
-/** Incident-date window for place+descriptor matches. Name matches allow a wider follow-up window. */
+/** Incident-date window for place+date matches. Follow-up coverage can lag the event. */
 export const EVENT_DATE_WINDOW_DAYS = 7;
 export const NAME_DATE_WINDOW_DAYS = 21;
+export const FOLLOWUP_WINDOW_DAYS = 14;
 
 export function normalizeEventTitle(title: string): string {
   return title
@@ -313,9 +314,49 @@ function deriveFromEvent(e: EventFields): DerivedIncident {
   });
 }
 
-function derivedDatesOk(a: DerivedIncident, b: DerivedIncident, windowDays: number): boolean {
-  if (!a.occurredAt || !b.occurredAt) return true;
-  return daysApart(a.occurredAt, b.occurredAt) <= windowDays;
+export type DateMatchMode = "name" | "phrase" | "place";
+
+function eventYearOf(d: DerivedIncident): number | null {
+  if (d.eventYear) return d.eventYear;
+  if (d.dateExplicit && d.occurredAt) return Number(d.occurredAt.slice(0, 4));
+  if (d.dateDisplay && /^\d{4}$/.test(d.dateDisplay)) return Number(d.dateDisplay);
+  return null;
+}
+
+function yearsConflict(a: DerivedIncident, b: DerivedIncident): boolean {
+  const ya = eventYearOf(a);
+  const yb = eventYearOf(b);
+  return Boolean(ya && yb && ya !== yb);
+}
+
+function namesConflict(a: DerivedIncident, b: DerivedIncident): boolean {
+  if (!a.victim.name || !b.victim.name) return false;
+  return !distinctiveNameMatch(a.victim, b.victim);
+}
+
+/**
+ * Hard-block different event years or explicit dates more than ~7 days apart.
+ * Estimated publish dates are not event dates and do not participate in the hard block.
+ */
+export function datesAllowMatch(a: DerivedIncident, b: DerivedIncident, mode: DateMatchMode): boolean {
+  if (yearsConflict(a, b)) return false;
+  const aExp = Boolean(a.dateExplicit && a.occurredAt);
+  const bExp = Boolean(b.dateExplicit && b.occurredAt);
+  if (aExp && bExp) {
+    const window = mode === "place" ? EVENT_DATE_WINDOW_DAYS : NAME_DATE_WINDOW_DAYS;
+    return daysApart(a.occurredAt!, b.occurredAt!) <= window;
+  }
+  if (!aExp && !bExp) {
+    return mode === "name" || mode === "phrase";
+  }
+  const explicit = aExp ? a : b;
+  const other = aExp ? b : a;
+  const otherDay = other.publishedAt ?? (other.dateEstimated ? other.occurredAt : null);
+  if (!explicit.occurredAt) return mode !== "place";
+  if (!otherDay) return mode === "name" || mode === "phrase";
+  const delta = daysApart(explicit.occurredAt, otherDay);
+  if (mode === "place") return delta <= FOLLOWUP_WINDOW_DAYS;
+  return delta <= NAME_DATE_WINDOW_DAYS;
 }
 
 function derivedSpecies(d: DerivedIncident, fallback?: string | null): string | null {
@@ -335,14 +376,17 @@ function statesCompatible(a: DerivedIncident, b: DerivedIncident, nameMatch: boo
 export function pairCompatible(
   a: DerivedIncident,
   b: DerivedIncident,
-  opts: { nameMatch?: boolean } = {},
+  opts: { nameMatch?: boolean; mode?: DateMatchMode } = {},
 ): boolean {
   const nameMatch = Boolean(opts.nameMatch);
+  const mode = opts.mode ?? (nameMatch ? "name" : "place");
   const sa = a.species;
   const sb = b.species;
   if (sa && sb && sa !== sb) return false;
+  if (yearsConflict(a, b)) return false;
+  if (namesConflict(a, b)) return false;
   if (!statesCompatible(a, b, nameMatch)) return false;
-  if (!derivedDatesOk(a, b, nameMatch ? NAME_DATE_WINDOW_DAYS : EVENT_DATE_WINDOW_DAYS)) return false;
+  if (!datesAllowMatch(a, b, mode)) return false;
   if (!nameMatch) {
     const places = placesCompatible(a.places, b.places);
     if (places.reason === "conflicting-place") return false;
@@ -372,12 +416,15 @@ export function sameEvent(a: EventFields, b: EventFields): EventMatch {
     return { match: false, reason: "weingarten-guard", score, anchor: null };
   }
 
-  if (urlsShareReprintPath(a.urls, b.urls)) {
-    return { match: true, reason: "reprint-path", score: 1, anchor: "reprint-path" };
-  }
-
   const da = deriveFromEvent(a);
   const db = deriveFromEvent(b);
+
+  if (urlsShareReprintPath(a.urls, b.urls)) {
+    if (yearsConflict(da, db) || namesConflict(da, db)) {
+      return { match: false, reason: "reprint-year-conflict", score, anchor: null };
+    }
+    return { match: true, reason: "reprint-path", score: 1, anchor: "reprint-path" };
+  }
 
   if (!da.topic.isIncident || !db.topic.isIncident) {
     return { match: false, reason: "non-incident", score, anchor: null };
@@ -391,19 +438,25 @@ export function sameEvent(a: EventFields, b: EventFields): EventMatch {
   if (!sameCountryOrUnknown(da.country || a.country, db.country || b.country)) {
     return { match: false, reason: "country", score, anchor: null };
   }
+  if (yearsConflict(da, db)) {
+    return { match: false, reason: "year-conflict", score, anchor: null };
+  }
+  if (namesConflict(da, db)) {
+    return { match: false, reason: "victim-conflict", score, anchor: null };
+  }
 
   const va = da.victim.name ? da.victim : eventVictim(a);
   const vb = db.victim.name ? db.victim : eventVictim(b);
 
   if (distinctiveNameMatch(va, vb)) {
-    if (!pairCompatible(da, db, { nameMatch: true })) {
+    if (!pairCompatible(da, db, { nameMatch: true, mode: "name" })) {
       return { match: false, reason: "name-incompatible", score, anchor: null };
     }
     return { match: true, reason: "victim-name", score: 0.95, anchor: `victim-name:${va.lastName ?? va.name}` };
   }
 
   const rare = sharedRarePhrase(da.text, db.text);
-  if (rare && pairCompatible(da, db, { nameMatch: true }) && (!sa || !sb || sa === sb)) {
+  if (rare && pairCompatible(da, db, { nameMatch: true, mode: "phrase" }) && (!sa || !sb || sa === sb)) {
     return { match: true, reason: "distinctive-phrase", score: 0.9, anchor: `phrase:${rare}` };
   }
 
@@ -414,10 +467,13 @@ export function sameEvent(a: EventFields, b: EventFields): EventMatch {
   if (venuesConflict(da.venues, db.venues)) {
     return { match: false, reason: "conflicting-venue", score, anchor: null };
   }
-  if (!derivedDatesOk(da, db, EVENT_DATE_WINDOW_DAYS)) {
+  if (!datesAllowMatch(da, db, "place")) {
     return { match: false, reason: "date-window", score, anchor: null };
   }
-  if (!descriptorsCompatible(da.victim, db.victim)) {
+  if (!da.dateExplicit && !db.dateExplicit) {
+    return { match: false, reason: "no-explicit-date", score, anchor: null };
+  }
+  if (!descriptorsCompatible(da.victim, db.victim, da.text, db.text)) {
     return { match: false, reason: "descriptor-conflict", score, anchor: null };
   }
   if (!statesCompatible(da, db, false)) {
@@ -442,10 +498,30 @@ export type ClusterInfo<T extends EventFields> = {
   anchor: string;
 };
 
+function keeperIndex(idxs: number[], derived: DerivedIncident[]): number {
+  let best = idxs[0];
+  let bestRank = -Infinity;
+  for (const i of idxs) {
+    const d = derived[i];
+    let n = 0;
+    if (d.victim.name) n += 12;
+    if (d.dateExplicit) n += 10;
+    else if (d.occurredAt) n += 3;
+    if (d.stateProvince) n += 4;
+    if (d.topic.isIncident) n += 2;
+    if (n > bestRank) {
+      bestRank = n;
+      best = i;
+    }
+  }
+  return best;
+}
+
 /**
  * Union-find over pairwise strong matches. A union is refused when any member
  * of one component is incompatible with any member of the other on
  * species / state / date / specific place — no chaining through the newest row.
+ * After unions, every remaining member is re-checked against the cluster keeper.
  */
 export function clusterEventsWithMeta<T extends EventFields>(rows: T[]): ClusterInfo<T>[] {
   const derived = rows.map(deriveFromEvent);
@@ -465,7 +541,7 @@ export function clusterEventsWithMeta<T extends EventFields>(rows: T[]): Cluster
     for (const x of a) {
       for (const y of b) {
         const named = distinctiveNameMatch(derived[x].victim, derived[y].victim);
-        if (!pairCompatible(derived[x], derived[y], { nameMatch: named })) return;
+        if (!pairCompatible(derived[x], derived[y], { nameMatch: named, mode: named ? "name" : "place" })) return;
       }
     }
     parent[rj] = ri;
@@ -483,18 +559,45 @@ export function clusterEventsWithMeta<T extends EventFields>(rows: T[]): Cluster
     }
   }
 
-  const seen = new Set<number>();
+  const used = new Set<number>();
   const out: ClusterInfo<T>[] = [];
+
+  const emitFrom = (idxs: number[], anchor: string) => {
+    if (!idxs.length) return;
+    const unique = [...new Set(idxs)].filter((i) => !used.has(i));
+    if (!unique.length) return;
+    if (unique.length === 1) {
+      used.add(unique[0]);
+      out.push({
+        members: [rows[unique[0]]],
+        derived: [derived[unique[0]]],
+        anchor: "singleton",
+      });
+      return;
+    }
+    const keep = keeperIndex(unique, derived);
+    const keepers: number[] = [];
+    const leftover: number[] = [];
+    for (const i of unique) {
+      if (i === keep || sameEvent(rows[keep], rows[i]).match) keepers.push(i);
+      else leftover.push(i);
+    }
+    for (const i of keepers) used.add(i);
+    out.push({
+      members: keepers.map((k) => rows[k]),
+      derived: keepers.map((k) => derived[k]),
+      anchor,
+    });
+    if (leftover.length) emitFrom(leftover, "rescued");
+  };
+
+  const seenRoot = new Set<number>();
   for (let i = 0; i < n; i++) {
     const r = find(i);
-    if (seen.has(r)) continue;
-    seen.add(r);
+    if (seenRoot.has(r)) continue;
+    seenRoot.add(r);
     const idxs = members[r].length ? members[r] : [i];
-    out.push({
-      members: idxs.map((k) => rows[k]),
-      derived: idxs.map((k) => derived[k]),
-      anchor: anchors.get(r) ?? "singleton",
-    });
+    emitFrom(idxs, anchors.get(r) ?? "singleton");
   }
   return out;
 }

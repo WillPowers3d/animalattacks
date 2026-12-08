@@ -35,7 +35,7 @@ const ANIMAL_PATTERNS: { species: Species; re: RegExp; term: string }[] = [
 ];
 
 const ATTACK_RE = new RegExp(
-  `${L}(attacks?|attacked|attacking|mauling|mauled|mauls|charging|chased|chasing|chase|gores|gored|tramples?|trampled|bites?|bitten|clawed|rips?|ripped|tore|killed|kills|dies|died|attaques?|attaqu[ée]e?s?|agress[ée]e?s?|mutil[ée]e?s?|ataques?|atac[oó]|atacaron|atacad[oa]s?|agredi[oó]|agredieron|agredid[oa]s?|embisti[oó]|embistieron|embestidas?)${R}`,
+  `${L}(attacks?|attacked|attacking|mauling|mauled|mauls|charging|chased|chasing|chase|gores|gored|tramples?|trampled|stomp(?:ed|s|ing)?|injur(?:ed|es|y|ies|ing)|wounded|bites?|bitten|clawed|rips?|ripped|tore|killed|kills|dies|died|attaques?|attaqu[ée]e?s?|agress[ée]e?s?|mutil[ée]e?s?|ataques?|atac[oó]|atacaron|atacad[oa]s?|agredi[oó]|agredieron|agredid[oa]s?|embisti[oó]|embistieron|embestidas?)${R}`,
   "iu",
 );
 

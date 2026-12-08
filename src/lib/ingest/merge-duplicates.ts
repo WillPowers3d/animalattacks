@@ -3,7 +3,7 @@ import path from "node:path";
 import type { PrismaClient } from "@prisma/client";
 import { clusterEventsWithMeta, type EventFields } from "../publications/event-dedupe";
 import { deriveIncidentFields, type DerivedIncident } from "./derive";
-import { preferIncidentFields, type QualityFields } from "./quality";
+import { isPlaceholderJan1, preferIncidentFields, type QualityFields } from "./quality";
 
 export type MergeRow = EventFields & {
   id: string;
@@ -62,6 +62,8 @@ export type MergeReport = {
   fieldCorrections: FieldCorrection[];
   nonIncidents: NonIncidentFlag[];
   removedNonIncidentIds: string[];
+  sourcesReattached: number;
+  duplicateUrlsOnKeep: { url: string; fromId: string; keepId: string }[];
   reportPath: string | null;
 };
 
@@ -177,14 +179,23 @@ export async function loadMergeRows(db: PrismaClient): Promise<MergeRow[]> {
 
 function correctionFor(row: MergeRow, derived: DerivedIncident): FieldCorrection | null {
   const changes: FieldCorrection["changes"] = {};
+  const storedDay = dayOf(row.occurredAt);
+  const derivedDay = derived.occurredAt;
   const pairs: [string, string | null, string | null][] = [
     ["species", row.species ?? null, derived.species],
     ["stateProvince", row.stateProvince ?? null, derived.stateProvince],
-    ["occurredAt", dayOf(row.occurredAt), derived.occurredAt],
     ["severity", row.severity, derived.severity],
   ];
   for (const [field, from, to] of pairs) {
     if (to && from !== to) changes[field] = { from, to };
+  }
+  if (derivedDay && storedDay !== derivedDay) {
+    changes.occurredAt = { from: storedDay, to: derivedDay };
+  } else if (isPlaceholderJan1(storedDay) && storedDay !== derivedDay) {
+    changes.occurredAt = { from: storedDay, to: derivedDay };
+  }
+  if (derived.dateEstimated !== Boolean(row.dateEstimated) && (derivedDay || derived.dateDisplay)) {
+    changes.dateEstimated = { from: String(row.dateEstimated), to: String(derived.dateEstimated) };
   }
   if (!Object.keys(changes).length) return null;
   return { id: row.id, title: row.title, changes };
@@ -244,11 +255,15 @@ async function applyPlan(
   keep: MergeRow,
   drop: MergeRow[],
   derived: DerivedIncident[],
-): Promise<QualityFields> {
+  urlDupes: MergeReport["duplicateUrlsOnKeep"],
+): Promise<{ merged: QualityFields; sourcesReattached: number }> {
   let merged = qualityFromDerived(keep, derived[0]);
+  let sourcesReattached = 0;
   for (let i = 0; i < drop.length; i++) {
     const extra = drop[i];
-    merged = preferIncidentFields(merged, qualityFromDerived(extra, derived[i + 1]));
+    const extraFields = qualityFromDerived(extra, derived[i + 1]);
+    merged = preferIncidentFields(merged, extraFields);
+    merged = { ...merged, title: keep.title, summary: keep.summary };
     const extraRow = await db.incident.findUnique({
       where: { id: extra.id },
       include: { sources: true },
@@ -259,11 +274,14 @@ async function applyPlan(
         where: { incidentId: keep.id, url: s.url },
         select: { id: true },
       });
-      if (exists) continue;
+      if (exists) {
+        urlDupes.push({ url: s.url, fromId: extra.id, keepId: keep.id });
+      }
       await db.source.update({
         where: { id: s.id },
         data: { incidentId: keep.id },
       });
+      sourcesReattached += 1;
     }
     if (!keep.publicationId && extraRow.publicationId) {
       await db.incident.update({
@@ -273,20 +291,26 @@ async function applyPlan(
     }
     await db.incident.delete({ where: { id: extra.id } });
   }
+  const occurredAt =
+    merged.occurredAt && !/^(?:19|20)\d{2}-01-01$/.test(
+      merged.occurredAt instanceof Date ? merged.occurredAt.toISOString().slice(0, 10) : String(merged.occurredAt).slice(0, 10),
+    )
+      ? merged.occurredAt
+      : null;
   await db.incident.update({
     where: { id: keep.id },
     data: {
-      title: merged.title,
-      summary: merged.summary,
+      title: keep.title,
+      summary: keep.summary,
       severity: merged.severity,
       city: merged.city ?? undefined,
       stateProvince: merged.stateProvince ?? undefined,
       country: merged.country,
       species: merged.species ?? keep.species ?? "other",
-      occurredAt: merged.occurredAt
-        ? merged.occurredAt instanceof Date
-          ? merged.occurredAt
-          : new Date(merged.occurredAt)
+      occurredAt: occurredAt
+        ? occurredAt instanceof Date
+          ? occurredAt
+          : new Date(occurredAt)
         : undefined,
       publishedAt: merged.publishedAt
         ? merged.publishedAt instanceof Date
@@ -300,7 +324,7 @@ async function applyPlan(
       topicFlag: merged.topicFlag ?? undefined,
     },
   });
-  return merged;
+  return { merged, sourcesReattached };
 }
 
 function writeReport(report: MergeReport, reportPath: string): void {
@@ -340,6 +364,12 @@ export function formatMergeReport(report: MergeReport): string {
   }
   if (report.removedNonIncidentIds.length) {
     lines.push(`removed non-incidents: ${report.removedNonIncidentIds.join(", ")}`);
+  }
+  lines.push("");
+  lines.push("=== SOURCE MOVES ===");
+  lines.push(`  reattached=${report.sourcesReattached} duplicateUrlsOnKeep=${report.duplicateUrlsOnKeep.length}`);
+  for (const d of report.duplicateUrlsOnKeep) {
+    lines.push(`  URL already on keep ${d.keepId} (from ${d.fromId}): ${d.url}`);
   }
   if (report.reportPath) lines.push(`\nJSON report: ${report.reportPath}`);
   return lines.join("\n");
@@ -396,22 +426,32 @@ export async function mergeDuplicateIncidents(
 
   let removed = 0;
   const removedNonIncidentIds: string[] = [];
+  const duplicateUrlsOnKeep: MergeReport["duplicateUrlsOnKeep"] = [];
+  let sourcesReattached = 0;
   if (opts.apply) {
     for (const plan of plans) {
-      await applyPlan(db, plan.keep, plan.drop, plan.derived);
+      const moved = await applyPlan(db, plan.keep, plan.drop, plan.derived, duplicateUrlsOnKeep);
+      sourcesReattached += moved.sourcesReattached;
       removed += plan.drop.length;
     }
     for (const corr of fieldCorrections) {
       const changes = corr.changes;
+      const toDate = changes.occurredAt?.to ?? null;
+      const placeholder = Boolean(toDate && isPlaceholderJan1(toDate));
+      const estimated = changes.dateEstimated?.to === "true";
       await db.incident.update({
         where: { id: corr.id },
         data: {
           species: changes.species?.to ?? undefined,
           stateProvince: changes.stateProvince?.to ?? undefined,
-          occurredAt: changes.occurredAt?.to ? new Date(changes.occurredAt.to) : undefined,
-          dateEstimated: changes.occurredAt ? false : undefined,
+          occurredAt: changes.occurredAt
+            ? toDate && !placeholder
+              ? new Date(toDate)
+              : null
+            : undefined,
+          dateEstimated: changes.occurredAt || changes.dateEstimated ? estimated || placeholder : undefined,
           dateDisplay: changes.occurredAt?.to ?? undefined,
-          datePrecision: changes.occurredAt ? "exact" : undefined,
+          datePrecision: changes.occurredAt ? (estimated || placeholder ? "year" : "exact") : undefined,
           severity: changes.severity?.to ?? undefined,
         },
       });
@@ -443,6 +483,8 @@ export async function mergeDuplicateIncidents(
     fieldCorrections,
     nonIncidents,
     removedNonIncidentIds,
+    sourcesReattached,
+    duplicateUrlsOnKeep,
     reportPath,
   };
   if (reportPath) writeReport(report, reportPath);

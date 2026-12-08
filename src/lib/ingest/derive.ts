@@ -7,9 +7,11 @@ import {
   deriveSeverityFromTexts,
   deriveSpecies,
   deriveSubspecies,
+  eventYearFromText,
   extractIncidentDate,
   extractVictimSignals,
   inferAttackLocation,
+  isPlaceholderJan1,
   type VictimSignals,
 } from "./quality";
 import { classifyTopic, type TopicClassification } from "./topic";
@@ -37,6 +39,8 @@ export type DerivedIncident = {
   occurredAt: string | null;
   dateDisplay: string | null;
   dateEstimated: boolean;
+  dateExplicit: boolean;
+  eventYear: number | null;
   publishedAt: string | null;
   severity: Severity;
   victim: VictimSignals;
@@ -67,6 +71,11 @@ export function deriveIncidentFields(input: DeriveInput): DerivedIncident {
   const venues = extractVenues(text);
   const placeGroup = placeGroupOf(places);
   const published = dates.publishedAt;
+  const occurredAt = dates.occurredAt && !isPlaceholderJan1(dates.occurredAt) ? dates.occurredAt : null;
+  const pubYear = published ? Number(published.slice(0, 4)) : null;
+  const eventYear =
+    eventYearFromText(text, pubYear) ??
+    (occurredAt && !dates.dateEstimated ? Number(occurredAt.slice(0, 4)) : null);
   return {
     text,
     species,
@@ -74,9 +83,11 @@ export function deriveIncidentFields(input: DeriveInput): DerivedIncident {
     city: loc.city,
     stateProvince: loc.stateProvince,
     country: loc.country,
-    occurredAt: dates.occurredAt,
+    occurredAt,
     dateDisplay: dates.dateDisplay,
     dateEstimated: dates.dateEstimated,
+    dateExplicit: Boolean(occurredAt && !dates.dateEstimated),
+    eventYear,
     publishedAt: published,
     severity: deriveSeverityFromTexts([text]),
     victim,
@@ -129,7 +140,7 @@ const PLACE_ALIASES: [RegExp, string][] = [
   [/\bcinnabar(?:\s+basin)?\b/i, "cinnabar"],
   [/\bgardiner\b/i, "gardiner"],
   [/\bwest yellowstone\b/i, "west yellowstone"],
-  [/\byellowstone\b/i, "yellowstone"],
+  [/(?<!\bwest )yellowstone\b/i, "yellowstone"],
   [/\bpark county\b/i, "park county"],
   [/\bbozeman\b/i, "bozeman"],
   [/\bmissoula\b/i, "missoula"],
@@ -151,6 +162,15 @@ const PLACE_ALIASES: [RegExp, string][] = [
   [/\banchorage\b/i, "anchorage"],
   [/\bfairbanks\b/i, "fairbanks"],
   [/\bhomer\b/i, "homer"],
+  [/\baspen\b/i, "aspen"],
+  [/\bmammoth\b/i, "mammoth"],
+  [/\bnorth bend\b/i, "north bend"],
+  [/\bindex\b/i, "index"],
+  [/\bwinter park\b/i, "winter park"],
+  [/\blake forest\b/i, "lake forest"],
+  [/\bauburn\b/i, "auburn"],
+  [/\boaxaca\b/i, "oaxaca"],
+  [/\bboulder\b/i, "boulder"],
   [/\bdenali\b/i, "denali"],
   [/\bkatmai\b/i, "katmai"],
   [/\bbella coola\b|\bnuxalk\b/i, "bella coola"],
@@ -172,11 +192,10 @@ const PLACE_ALIASES: [RegExp, string][] = [
   [/\bmaple ridge\b/i, "maple ridge"],
 ];
 
-/** Park / basin / gateway towns that describe the same attack area. */
+/** Park / basin / gateway towns that describe the same attack area. Distinct towns stay distinct. */
 export const PLACE_GROUPS: string[][] = [
-  ["gardiner", "yellowstone", "west yellowstone", "cinnabar", "park county"],
-  ["glacier", "west glacier", "columbia falls", "whitefish", "highline"],
-  ["banff", "canmore", "lake louise"],
+  ["gardiner", "cinnabar", "park county", "yellowstone"],
+  ["glacier", "west glacier", "highline"],
   ["estes park", "rocky mountain"],
   ["bella coola", "nuxalk"],
 ];
@@ -195,7 +214,7 @@ export function extractSpecificPlaces(text: string, city?: string | null): strin
     if (re.test(text)) found.add(key);
   }
   const near = text.matchAll(
-    /\b(?:near|outside|in|at)\s+([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)?)/g,
+    /\b(?:near|outside|in|at)\s+([A-Z][A-Za-z]+(?:[ \t]+[A-Z][A-Za-z]+)?)/g,
   );
   for (const m of near) {
     const n = m[1].toLowerCase();
@@ -242,12 +261,14 @@ export function placesCompatible(
 
 /** Rare phrases that identify a specific wire, not a weak descriptor. */
 const RARE_PHRASES: [RegExp, string][] = [
-  [/face (?:was )?torn off/i, "face-torn-off"],
+  [/face (?:was )?torn off|nearly had (?:his |her )?face torn/i, "face-torn-off"],
   [/cinnabar basin/i, "cinnabar-basin"],
-  [/mother and daughter/i, "mother-daughter"],
-  [/sled[- ]dogs?(?: team)?/i, "sled-dog-team"],
-  [/photographing moose calves/i, "moose-calves-photo"],
+  [/mother and daughter|mom and daughter/i, "mother-daughter"],
+  [/sled[- ]dogs?(?: team)?|dog sled|dog team|musher/i, "sled-dog-team"],
+  [/photograph(?:ing|ed)? moose calves|moose calves|photos of (?:the )?calves|taking pictures of calves/i, "moose-calves-photo"],
   [/optic nerve/i, "optic-nerve"],
+  [/fell (?:about |almost |nearly )?100 feet|100-foot fall|fell 100 feet/i, "fell-100-feet"],
+  [/brown bear.{0,40}moose hunter|moose hunter.{0,40}brown bear/i, "moose-hunter-brown-bear"],
 ];
 
 export function sharedRarePhrase(aText: string, bText: string): string | null {
@@ -264,11 +285,23 @@ const DESCRIPTOR_CONFLICTS: [string, string][] = [
   ["skier", "hunter"],
 ];
 
-export function descriptorsCompatible(a: VictimSignals, b: VictimSignals): boolean {
+export function schoolGroupText(text: string): boolean {
+  return /\b(school|elementary|pupils?|students? and teachers?|class of|classroom)\b/i.test(text);
+}
+
+export function motherDaughterText(text: string): boolean {
+  return /\b(mother and daughter|mom and daughter)\b/i.test(text);
+}
+
+export function descriptorsCompatible(a: VictimSignals, b: VictimSignals, aText = "", bText = ""): boolean {
   for (const [x, y] of DESCRIPTOR_CONFLICTS) {
     if ((a.descriptors.includes(x) && b.descriptors.includes(y)) || (a.descriptors.includes(y) && b.descriptors.includes(x))) {
       return false;
     }
+  }
+  if (aText && bText) {
+    if (schoolGroupText(aText) && motherDaughterText(bText) && !schoolGroupText(bText)) return false;
+    if (schoolGroupText(bText) && motherDaughterText(aText) && !schoolGroupText(aText)) return false;
   }
   return true;
 }
