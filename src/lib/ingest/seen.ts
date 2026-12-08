@@ -4,8 +4,12 @@ import path from "node:path";
 
 export type SeenOutcome =
   | "upsert"
+  | "new"
+  | "duplicate-of"
   | "skip-dup"
   | "skip-prefilter"
+  | "skipped-prefilter"
+  | "irrelevant"
   | "skip-fuzzy"
   | "skip-seen"
   | "error";

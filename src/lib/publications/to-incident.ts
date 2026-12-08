@@ -1,4 +1,5 @@
 import { geocodeIncident, offsetCoord } from "../geo";
+import { finalizeIncidentQuality } from "../ingest/quality";
 import type { Country, SeedIncident, Species } from "../types";
 import { inferLandmarkPlace } from "./landmarks";
 import { matchAnimalAttack } from "./match";
@@ -218,17 +219,19 @@ export function articleToIncident(
     }
   }
 
-  const occurredAt = article.isoDate ? article.isoDate.slice(0, 10) : null;
+  const publishedAt = article.isoDate ? article.isoDate.slice(0, 10) : null;
   const snippet = (article.snippet || article.title).slice(0, 400);
   const isAgency = pub.circulationTier === "agency";
 
-  return {
+  return finalizeIncidentQuality({
     title: article.title.slice(0, 180),
     species: match.species,
     subspecies: inferSubspecies(match.species, blob),
-    occurredAt,
-    datePrecision: occurredAt ? "exact" : "unknown",
-    dateDisplay: occurredAt ?? "Date unknown",
+    occurredAt: publishedAt,
+    publishedAt,
+    dateEstimated: Boolean(publishedAt),
+    datePrecision: "unknown",
+    dateDisplay: publishedAt ?? "Date unknown",
     city,
     stateProvince: state,
     country,
@@ -249,5 +252,5 @@ export function articleToIncident(
         publisher: pub.name,
       },
     ],
-  };
+  });
 }

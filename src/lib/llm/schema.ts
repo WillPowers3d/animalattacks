@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { finalizeIncidentQuality } from "../ingest/quality";
 import type { FirearmType, SeedIncident, Severity } from "../types";
 import { FIREARM_TYPES, SEVERITIES } from "../types";
 
@@ -14,6 +15,10 @@ export const enrichmentSchema = z.object({
   caliber: z.string().nullable().optional(),
   shotsFired: z.number().int().nullable().optional(),
   summary: z.string().optional(),
+  victimName: z.string().nullable().optional(),
+  victimAge: z.number().int().nullable().optional(),
+  incidentDate: z.string().nullable().optional(),
+  dateEstimated: z.boolean().nullable().optional(),
 });
 
 export type EnrichmentFields = z.infer<typeof enrichmentSchema>;
@@ -32,6 +37,10 @@ export const ENRICHMENT_JSON_SCHEMA = {
     caliber: { type: ["string", "null"] },
     shotsFired: { type: ["integer", "null"] },
     summary: { type: "string" },
+    victimName: { type: ["string", "null"] },
+    victimAge: { type: ["integer", "null"] },
+    incidentDate: { type: ["string", "null"] },
+    dateEstimated: { type: ["boolean", "null"] },
   },
   required: [
     "city",
@@ -43,6 +52,10 @@ export const ENRICHMENT_JSON_SCHEMA = {
     "caliber",
     "shotsFired",
     "summary",
+    "victimName",
+    "victimAge",
+    "incidentDate",
+    "dateEstimated",
   ],
 } as const;
 
@@ -88,6 +101,35 @@ function coerceShots(value: unknown): unknown {
   return value;
 }
 
+function coerceAge(value: unknown): unknown {
+  if (value == null || value === "") return null;
+  if (typeof value === "number" && Number.isFinite(value)) return Math.trunc(value);
+  if (typeof value === "string" && value.trim() !== "") {
+    const n = Number(value);
+    if (Number.isFinite(n)) return Math.trunc(n);
+  }
+  return value;
+}
+
+function coerceIncidentDate(value: unknown): unknown {
+  if (value == null || value === "") return null;
+  if (typeof value !== "string") return value;
+  const trimmed = value.trim();
+  const m = trimmed.match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : trimmed.length ? trimmed : null;
+}
+
+function coerceBool(value: unknown): unknown {
+  if (value == null || value === "") return null;
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    const s = value.trim().toLowerCase();
+    if (s === "true" || s === "yes" || s === "1") return true;
+    if (s === "false" || s === "no" || s === "0") return false;
+  }
+  return value;
+}
+
 /** Coerce enums, drop unknown keys, validate. Returns null if unusable. */
 export function parseEnrichment(raw: unknown): EnrichmentFields | null {
   const rec = asRecord(raw);
@@ -102,6 +144,10 @@ export function parseEnrichment(raw: unknown): EnrichmentFields | null {
     caliber: rec.caliber === "" ? null : rec.caliber,
     shotsFired: coerceShots(rec.shotsFired),
     summary: rec.summary,
+    victimName: rec.victimName === "" ? null : rec.victimName,
+    victimAge: coerceAge(rec.victimAge),
+    incidentDate: coerceIncidentDate(rec.incidentDate),
+    dateEstimated: coerceBool(rec.dateEstimated),
   };
   const parsed = enrichmentSchema.safeParse(coerced);
   return parsed.success ? parsed.data : null;
@@ -123,10 +169,20 @@ export function applyEnrichment(inc: SeedIncident, parsed: EnrichmentFields): Se
   if (typeof parsed.summary === "string" && parsed.summary.trim()) {
     next.summary = parsed.summary.slice(0, 900);
   }
+  if (parsed.victimName !== undefined) next.victimName = parsed.victimName;
+  if (parsed.victimAge !== undefined) next.victimAge = parsed.victimAge;
+  if (typeof parsed.incidentDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(parsed.incidentDate)) {
+    next.occurredAt = parsed.incidentDate;
+    next.dateDisplay = parsed.incidentDate;
+    next.dateEstimated = parsed.dateEstimated === true ? true : false;
+    if (!next.dateEstimated) next.datePrecision = "exact";
+  } else if (parsed.dateEstimated != null) {
+    next.dateEstimated = parsed.dateEstimated;
+  }
   for (const key of PROTECTED_KEYS) {
     (next as unknown as Record<string, unknown>)[key] = inc[key];
   }
-  return next;
+  return finalizeIncidentQuality(next);
 }
 
 export function stripThinkBlocks(text: string): string {

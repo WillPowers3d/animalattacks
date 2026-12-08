@@ -37,23 +37,25 @@ async function main() {
       { enrich: true, dryRun: false, llmConcurrency: 1 },
       {
         cheapDuplicateExists: async () => true,
-        fuzzyExists: async () => {
-          throw new Error("fuzzy should not run when cheap dup hits");
+        findExisting: async () => {
+          throw new Error("findExisting should not run when cheap dup hits");
         },
         enrich: async (inc) => {
           llmCalls += 1;
           return { incident: inc, used: true, failed: false };
         },
-        persist: async () => {
+        persistNew: async () => {
           persisted += 1;
+          return { id: "x" };
         },
+        attachSources: async () => {},
         seen: createMemorySeenStore(),
       },
     );
     assert(llmCalls === 0, "already-in-DB item does not call the LLM");
     assert(persisted === 0, "duplicate is not persisted");
     assert(stats.skipped === 1 && stats.upserted === 0, "duplicate counted as skipped");
-    assert(stats.samples[0]?.action === "skip-dup", "duplicate action is skip-dup");
+    assert(stats.samples[0]?.action === "skipped-prefilter", "duplicate action is skipped-prefilter");
   }
 
   {
@@ -64,37 +66,44 @@ async function main() {
       { enrich: true, dryRun: true, llmConcurrency: 1 },
       {
         cheapDuplicateExists: async () => false,
-        fuzzyExists: async () => false,
+        findExisting: async () => null,
         enrich: async (inc) => {
           llmCalls += 1;
           return { incident: inc, used: true, failed: false };
         },
-        persist: async () => {
+        persistNew: async () => {
           throw new Error("dry-run must not persist");
+        },
+        attachSources: async () => {
+          throw new Error("dry-run must not attach");
         },
         seen,
       },
     );
     assert(llmCalls === 1 && first.upserted === 1, "new attack item is enriched once");
+    assert(first.samples[0]?.action === "new", "first pass action is new");
 
     const second = await processNewsItems(
       [attackItem],
       { enrich: true, dryRun: true, llmConcurrency: 1 },
       {
         cheapDuplicateExists: async () => false,
-        fuzzyExists: async () => false,
+        findExisting: async () => null,
         enrich: async (inc) => {
           llmCalls += 1;
           return { incident: inc, used: true, failed: false };
         },
-        persist: async () => {
+        persistNew: async () => {
           throw new Error("dry-run must not persist");
+        },
+        attachSources: async () => {
+          throw new Error("dry-run must not attach");
         },
         seen,
       },
     );
     assert(llmCalls === 1, "seen-item cache skips LLM on the second pass");
-    assert(second.skipped === 1 && second.samples[0]?.action === "skip-seen", "second pass is skip-seen");
+    assert(second.skipped === 1 && second.samples[0]?.action === "skipped-prefilter", "second pass is skipped-prefilter");
   }
 
   {
@@ -104,17 +113,18 @@ async function main() {
       { enrich: true, dryRun: true, llmConcurrency: 1 },
       {
         cheapDuplicateExists: async () => false,
-        fuzzyExists: async () => false,
+        findExisting: async () => null,
         enrich: async (inc) => {
           llmCalls += 1;
           return { incident: inc, used: true, failed: false };
         },
-        persist: async () => {},
+        persistNew: async () => ({ id: "x" }),
+        attachSources: async () => {},
         seen: createMemorySeenStore(),
       },
     );
     assert(llmCalls === 0, "prefilter drops sports before the LLM");
-    assert(stats.samples[0]?.action === "skip-prefilter", "sports action is skip-prefilter");
+    assert(stats.samples[0]?.action === "irrelevant", "sports action is irrelevant");
   }
 
   {

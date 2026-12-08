@@ -1,6 +1,7 @@
 import { prisma } from "../prisma";
 import { geocodeIncident, offsetCoord } from "../geo";
 import { dedupeKey, makeExternalKey, makeSlug } from "../incident-utils";
+import { finalizeIncidentQuality, preferIncidentFields } from "./quality";
 import { extractPlaces, reprintPathKey, sameEvent } from "../publications/event-dedupe";
 import type { SeedIncident } from "../types";
 
@@ -22,13 +23,20 @@ async function withBusyRetry<T>(fn: () => Promise<T>, tries = 6): Promise<T> {
 export type ExistingIncident = {
   id: string;
   title: string;
+  summary?: string;
   occurredAt: Date | null;
+  publishedAt?: Date | null;
+  dateEstimated?: boolean | null;
+  dateDisplay?: string | null;
+  datePrecision?: string | null;
   city: string | null;
   stateProvince: string | null;
   country: string;
   species: string;
   sourceType: string;
   slug: string;
+  severity?: string;
+  subspecies?: string | null;
 };
 
 export async function alreadyExists(inc: SeedIncident) {
@@ -87,13 +95,20 @@ async function findExistingIncidentOnce(inc: SeedIncident): Promise<ExistingInci
   const select = {
     id: true,
     title: true,
+    summary: true,
     occurredAt: true,
+    publishedAt: true,
+    dateEstimated: true,
+    dateDisplay: true,
+    datePrecision: true,
     city: true,
     stateProvince: true,
     country: true,
     species: true,
     sourceType: true,
     slug: true,
+    severity: true,
+    subspecies: true,
   } as const;
 
   const url = inc.sources[0]?.url;
@@ -167,13 +182,20 @@ async function findFuzzyEvent(
   select: {
     id: true;
     title: true;
+    summary: true;
     occurredAt: true;
+    publishedAt: true;
+    dateEstimated: true;
+    dateDisplay: true;
+    datePrecision: true;
     city: true;
     stateProvince: true;
     country: true;
     species: true;
     sourceType: true;
     slug: true;
+    severity: true;
+    subspecies: true;
   },
 ): Promise<ExistingIncident | null> {
   const date = inc.occurredAt ? new Date(inc.occurredAt) : null;
@@ -211,6 +233,9 @@ async function findFuzzyEvent(
     species: inc.species,
     sourceType: inc.sourceType,
     urls: inc.sources.map((s) => s.url),
+    summary: inc.summary,
+    victimName: inc.victimName,
+    victimAge: inc.victimAge,
   };
 
   for (const row of candidates) {
@@ -223,18 +248,26 @@ async function findFuzzyEvent(
       species: row.species,
       sourceType: row.sourceType,
       urls: row.sources.map((s) => s.url),
+      summary: row.summary,
     });
     if (hit.match) {
       return {
         id: row.id,
         title: row.title,
+        summary: row.summary,
         occurredAt: row.occurredAt,
+        publishedAt: row.publishedAt,
+        dateEstimated: row.dateEstimated,
+        dateDisplay: row.dateDisplay,
+        datePrecision: row.datePrecision,
         city: row.city,
         stateProvince: row.stateProvince,
         country: row.country,
         species: row.species,
         sourceType: row.sourceType,
         slug: row.slug,
+        severity: row.severity,
+        subspecies: row.subspecies,
       };
     }
   }
@@ -289,22 +322,65 @@ export async function persistOrMerge(
   const existing = await findExistingIncident(inc);
   if (existing) {
     await attachSources(existing.id, inc.sources);
-    const located = withCoords(inc);
-    const placeBetter = incomingPlaceIsBetter(existing, inc) && inc.city;
-    if (placeBetter || inc.publicationId) {
-      await prisma.incident.update({
-        where: { id: existing.id },
-        data: {
-          city: placeBetter ? located.city ?? existing.city : undefined,
-          stateProvince: placeBetter ? located.stateProvince ?? existing.stateProvince : undefined,
-          lat: placeBetter ? located.lat ?? undefined : undefined,
-          lng: placeBetter ? located.lng ?? undefined : undefined,
-          occurredAt: existing.occurredAt ?? (located.occurredAt ? new Date(located.occurredAt) : undefined),
-          dateDisplay: existing.occurredAt ? undefined : located.dateDisplay ?? undefined,
-          publicationId: inc.publicationId ?? undefined,
-        },
-      });
-    }
+    const located = withCoords(finalizeIncidentQuality(inc));
+    const merged = preferIncidentFields(
+      {
+        title: existing.title,
+        summary: existing.summary ?? "",
+        severity: existing.severity ?? located.severity,
+        city: existing.city,
+        stateProvince: existing.stateProvince,
+        country: existing.country,
+        occurredAt: existing.occurredAt,
+        dateDisplay: existing.dateDisplay ?? null,
+        datePrecision: existing.datePrecision ?? null,
+        dateEstimated: existing.dateEstimated ?? null,
+        publishedAt: existing.publishedAt ?? null,
+        subspecies: existing.subspecies ?? null,
+      },
+      {
+        title: located.title,
+        summary: located.summary,
+        severity: located.severity,
+        city: located.city ?? null,
+        stateProvince: located.stateProvince ?? null,
+        country: located.country,
+        occurredAt: located.occurredAt ?? null,
+        dateDisplay: located.dateDisplay ?? null,
+        datePrecision: located.datePrecision ?? null,
+        dateEstimated: located.dateEstimated ?? null,
+        publishedAt: located.publishedAt ?? null,
+        subspecies: located.subspecies ?? null,
+      },
+    );
+    const placeBetter = incomingPlaceIsBetter(existing, located) && located.city;
+    await prisma.incident.update({
+      where: { id: existing.id },
+      data: {
+        title: merged.title,
+        summary: merged.summary,
+        severity: merged.severity,
+        city: merged.city ?? existing.city ?? undefined,
+        stateProvince: merged.stateProvince ?? existing.stateProvince ?? undefined,
+        lat: placeBetter ? located.lat ?? undefined : undefined,
+        lng: placeBetter ? located.lng ?? undefined : undefined,
+        occurredAt: merged.occurredAt
+          ? merged.occurredAt instanceof Date
+            ? merged.occurredAt
+            : new Date(merged.occurredAt)
+          : existing.occurredAt ?? undefined,
+        publishedAt: merged.publishedAt
+          ? merged.publishedAt instanceof Date
+            ? merged.publishedAt
+            : new Date(merged.publishedAt)
+          : existing.publishedAt ?? undefined,
+        dateEstimated: merged.dateEstimated ?? undefined,
+        dateDisplay: merged.dateDisplay ?? existing.dateDisplay ?? undefined,
+        datePrecision: merged.datePrecision ?? existing.datePrecision ?? "unknown",
+        subspecies: merged.subspecies ?? existing.subspecies ?? undefined,
+        publicationId: inc.publicationId ?? undefined,
+      },
+    });
     return { action: "merged", id: existing.id, slug: existing.slug };
   }
   const row = await persistIncident(inc);
@@ -321,6 +397,8 @@ async function persistIncidentOnce(inc: SeedIncident) {
     species: located.species,
     subspecies: located.subspecies ?? null,
     occurredAt: located.occurredAt ? new Date(located.occurredAt) : null,
+    publishedAt: located.publishedAt ? new Date(located.publishedAt) : null,
+    dateEstimated: located.dateEstimated ?? null,
     datePrecision: located.datePrecision ?? "unknown",
     dateDisplay: located.dateDisplay ?? null,
     city: located.city ?? null,

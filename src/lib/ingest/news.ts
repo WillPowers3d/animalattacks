@@ -24,7 +24,8 @@ export const NEWS_QUERIES = [
 ];
 
 function rssUrl(query: string) {
-  const encoded = encodeURIComponent(query);
+  const withRecency = /\bwhen:\d/.test(query) ? query : `${query} when:14d`;
+  const encoded = encodeURIComponent(withRecency);
   return `https://news.google.com/rss/search?q=${encoded}&hl=en-US&gl=US&ceid=US:en`;
 }
 
