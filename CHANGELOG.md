@@ -12,6 +12,7 @@ Features shipped across the stacked PRs. Merge order: **#1 → #5**, then the ov
 - **Reports:** every item’s decision (`new` / `duplicate-of <id>` / `skipped-prefilter` / `irrelevant`) is kept in the JSON report.
 - **Cleanup:** `npm run dedupe:merge` dry-run by default; `--apply` requires `--backup-confirmed`.
 - **Digest Action:** scheduled runs skip with `::notice::` when `DATABASE_URL` is unset (same as ingest.yml).
+- **CI build:** self-host Source Serif 4 / Source Sans 3 / IBM Plex Mono latin files via `next/font/local` so production build does not fetch fonts.googleapis.com (Google’s CSS now uses `kit=` URLs that `next/font/google` cannot parse).
 
 ## Unreleased — daily incident ingest
 

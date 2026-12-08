@@ -1,23 +1,34 @@
 import type { Metadata } from "next";
-import { IBM_Plex_Mono, Source_Serif_4, Source_Sans_3 } from "next/font/google";
+import localFont from "next/font/local";
 import { SiteFooter } from "@/components/SiteFooter";
 import { SiteHeader } from "@/components/SiteHeader";
 import "./globals.css";
 
-const display = Source_Serif_4({
-  subsets: ["latin"],
+const display = localFont({
+  src: [
+    { path: "../fonts/source-serif-4-latin-400.woff2", weight: "400", style: "normal" },
+    { path: "../fonts/source-serif-4-latin-600.woff2", weight: "600", style: "normal" },
+    { path: "../fonts/source-serif-4-latin-700.woff2", weight: "700", style: "normal" },
+  ],
   variable: "--font-display",
-  weight: ["400", "600", "700"],
+  display: "swap",
 });
-const sans = Source_Sans_3({
-  subsets: ["latin"],
+const sans = localFont({
+  src: [
+    { path: "../fonts/source-sans-3-latin-400.woff2", weight: "400", style: "normal" },
+    { path: "../fonts/source-sans-3-latin-600.woff2", weight: "600", style: "normal" },
+    { path: "../fonts/source-sans-3-latin-700.woff2", weight: "700", style: "normal" },
+  ],
   variable: "--font-sans",
-  weight: ["400", "600", "700"],
+  display: "swap",
 });
-const mono = IBM_Plex_Mono({
-  subsets: ["latin"],
+const mono = localFont({
+  src: [
+    { path: "../fonts/ibm-plex-mono-latin-400.woff2", weight: "400", style: "normal" },
+    { path: "../fonts/ibm-plex-mono-latin-500.woff2", weight: "500", style: "normal" },
+  ],
   variable: "--font-mono",
-  weight: ["400", "500"],
+  display: "swap",
 });
 
 export const metadata: Metadata = {
