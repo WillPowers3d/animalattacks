@@ -2,6 +2,18 @@
 
 Features shipped across the stacked PRs. Merge order: **#1 → #5**, then the overnight PR, then daily-ingest.
 
+## Unreleased — incident data quality v2 (follow-up to #10)
+
+- **Re-derive before match:** species, attack state/place, incident date, and severity are recomputed from all source titles/text. Stored fields are not used as match keys. Optional `--llm` on cleanup uses the existing client; matching stays heuristic.
+- **Strong anchors only:** same victim name, or (same species + same specific place / park-or-gateway mapping + dates ±7 days + compatible descriptors). Weak “student/teen/same-state” matches are gone. Durango vs South Fork, yard vs campground, and a Colorado resort teen stay separate.
+- **Union-find clustering:** pairwise strong matches, refused when any pair in the two components conflicts on species/state/date/place. No chaining through the newest member.
+- **Topic gate:** a story must describe an animal attacking/injuring/killing a human (or a close-call on a human). Cars, pets-only, explainers, warnings, retrospectives, and non-animal news are `non_incident`. Ingest prefilter + LLM `isHumanIncident`; cleanup flags (does not delete) unless `--remove-non-incidents`.
+- **Severity:** fatal only if some source reports a **human** death; survival words anywhere across sources veto fatal; otherwise injury if any source reports a human injury.
+- **Old events:** text that dates the attack to a prior year sets `occurredAt` to that year (not the article date).
+- **Cleanup v2:** `npm run dedupe:merge` prints clusters (every title, re-derived fields, matching anchor), field corrections, and flagged non-incidents; writes a JSON report. `--apply --backup-confirmed` merges + corrects; `--remove-non-incidents` is required to delete junk.
+- **Shared matcher** at ingest and cleanup (`sameEvent` / `clusterEvents`).
+- **Schema:** nullable `Incident.topicFlag`. LLM client probe/swap/ladder behavior unchanged.
+
 ## Unreleased — incident data quality
 
 - **Event-level news dedupe:** match on species + nearby place (park vs town) + ±10-day incident-date window + victim name/age/descriptors. Duplicate articles attach as extra `Source` rows instead of new incidents.

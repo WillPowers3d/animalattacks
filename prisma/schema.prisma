@@ -30,6 +30,8 @@ model Incident {
   lng                 Float?
   severity            String
   summary             String
+  /// null = treated as an incident. `non_incident` or `non_incident:<reason>` flags junk for review.
+  topicFlag           String?
   sourceType          String
   verified            Boolean   @default(false)
   firearmType         String?

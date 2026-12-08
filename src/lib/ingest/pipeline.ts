@@ -1,7 +1,8 @@
 import type { SeedIncident } from "../types";
 import { preferIncidentFields, type QualityFields } from "./quality";
-import { sameEvent, type EventFields } from "../publications/event-dedupe";
+import { clusterEvents, type EventFields } from "../publications/event-dedupe";
 import { matchAnimalAttack } from "../publications/match";
+import { classifyTopic } from "./topic";
 import type { NewsItem } from "./news";
 import { heuristicParse } from "./parse";
 import { mapPool } from "./pool";
@@ -61,6 +62,7 @@ function asEvent(inc: SeedIncident): EventFields {
   return {
     title: inc.title,
     occurredAt: inc.occurredAt,
+    publishedAt: inc.publishedAt,
     city: inc.city,
     stateProvince: inc.stateProvince,
     country: inc.country,
@@ -70,26 +72,13 @@ function asEvent(inc: SeedIncident): EventFields {
     summary: inc.summary,
     victimName: inc.victimName,
     victimAge: inc.victimAge,
+    sourceTitles: inc.sources.map((s) => s.title).filter((t): t is string => Boolean(t)),
   };
 }
 
 function clusterCandidates(rows: Candidate[]): Candidate[][] {
-  const clusters: Candidate[][] = [];
-  const assigned = new Array(rows.length).fill(false);
-  for (let i = 0; i < rows.length; i++) {
-    if (assigned[i]) continue;
-    const group = [rows[i]];
-    assigned[i] = true;
-    for (let j = i + 1; j < rows.length; j++) {
-      if (assigned[j]) continue;
-      if (group.some((g) => sameEvent(asEvent(g.inc), asEvent(rows[j].inc)).match)) {
-        group.push(rows[j]);
-        assigned[j] = true;
-      }
-    }
-    clusters.push(group);
-  }
-  return clusters;
+  const events = rows.map((r, i) => ({ ...asEvent(r.inc), _i: i }));
+  return clusterEvents(events).map((group) => group.map((e) => rows[e._i]));
 }
 
 function pickBest(rows: Candidate[]): Candidate {
@@ -142,6 +131,13 @@ export async function processNewsItems(
       deps.seen.record(urlKey, hash, "irrelevant");
       continue;
     }
+    const topic = classifyTopic(item.title, item.contentSnippet ?? "");
+    if (!topic.isIncident) {
+      skipped += 1;
+      samples.push({ title: inc.title, url, action: "irrelevant", reason: `non-incident:${topic.reason}` });
+      deps.seen.record(urlKey, hash, "irrelevant");
+      continue;
+    }
     candidates.push({ item, inc, urlKey, hash, used: false, failed: false });
   }
 
@@ -165,15 +161,29 @@ export async function processNewsItems(
   const clusters = clusterCandidates(enriched);
 
   for (const group of clusters) {
+    const topicHits = group.filter((row) => classifyTopic(row.inc.title, row.inc.summary ?? "").isIncident && !row.inc.topicFlag?.startsWith("non_incident"));
+    const junk = group.filter((row) => !topicHits.includes(row));
+    for (const row of junk) {
+      const url = row.inc.sources[0]?.url ?? row.item.url;
+      skipped += 1;
+      samples.push({
+        title: row.inc.title,
+        url,
+        action: "irrelevant",
+        reason: row.inc.topicFlag ?? "non-incident:llm",
+      });
+      deps.seen.record(row.urlKey, row.hash, "irrelevant");
+    }
+    if (!topicHits.length) continue;
 
     let existing: ExistingMatch | null = null;
-    for (const row of group) {
+    for (const row of topicHits) {
       existing = await deps.findExisting(row.inc);
       if (existing) break;
     }
 
     if (existing) {
-      for (const row of group) {
+      for (const row of topicHits) {
         const url = row.inc.sources[0]?.url ?? row.item.url;
         if (!opts.dryRun) await deps.attachSources(existing.id, row.inc.sources);
         skipped += 1;
@@ -189,7 +199,7 @@ export async function processNewsItems(
       continue;
     }
 
-    const best = pickBest(group);
+    const best = pickBest(topicHits);
     let combined: QualityFields = {
       title: best.inc.title,
       summary: best.inc.summary,
@@ -201,10 +211,11 @@ export async function processNewsItems(
       dateDisplay: best.inc.dateDisplay ?? null,
       datePrecision: best.inc.datePrecision ?? null,
       dateEstimated: best.inc.dateEstimated ?? null,
-      publishedAt: best.inc.publishedAt ?? null,
-      subspecies: best.inc.subspecies ?? null,
-    };
-    for (const row of group) {
+        publishedAt: best.inc.publishedAt ?? null,
+        subspecies: best.inc.subspecies ?? null,
+        species: best.inc.species,
+      };
+    for (const row of topicHits) {
       combined = preferIncidentFields(combined, {
         title: row.inc.title,
         summary: row.inc.summary,
@@ -218,6 +229,7 @@ export async function processNewsItems(
         dateEstimated: row.inc.dateEstimated ?? null,
         publishedAt: row.inc.publishedAt ?? null,
         subspecies: row.inc.subspecies ?? null,
+        species: row.inc.species,
       });
     }
     const dayOf = (value: Date | string | null): string | null => {
@@ -239,6 +251,8 @@ export async function processNewsItems(
       dateEstimated: combined.dateEstimated ?? false,
       publishedAt: dayOf(combined.publishedAt) ?? best.inc.publishedAt,
       subspecies: combined.subspecies,
+      species: (combined.species as SeedIncident["species"]) ?? best.inc.species,
+      topicFlag: combined.topicFlag ?? null,
     };
     let createdId: string | null = null;
     if (!opts.dryRun) {
@@ -257,7 +271,7 @@ export async function processNewsItems(
     });
     deps.seen.record(best.urlKey, best.hash, "new");
 
-    for (const row of group) {
+    for (const row of topicHits) {
       if (row === best) continue;
       const url = row.inc.sources[0]?.url ?? row.item.url;
       if (!opts.dryRun && createdId) await deps.attachSources(createdId, row.inc.sources);

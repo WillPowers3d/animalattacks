@@ -2,8 +2,9 @@
  * Shared incident-quality rules used by heuristic parse, LLM enrichment,
  * event-level matching, and the one-time duplicate merge script.
  */
-import type { Country, SeedIncident, Severity } from "../types";
+import type { Country, SeedIncident, Severity, Species } from "../types";
 import { CA_PROVINCE_NAMES, US_STATE_NAMES } from "../publications/states";
+import { classifyTopic } from "./topic";
 
 export type VictimSignals = {
   name: string | null;
@@ -78,6 +79,12 @@ const NAME_BLOCKLIST = new Set([
   "fish wildlife",
   "yellowstone national",
   "grand teton",
+  "williston",
+  "vermont family",
+  "flathead beacon",
+  "outside magazine",
+  "daily beast",
+  "university of utah",
 ]);
 
 const DESCRIPTOR_PATTERNS: [RegExp, string][] = [
@@ -90,6 +97,8 @@ const DESCRIPTOR_PATTERNS: [RegExp, string][] = [
   [/\bcyclist|\bbicycl/i, "cyclist"],
   [/\bskier|\bskiing\b/i, "skier"],
   [/\bchild|\bchildren|\bgirl|\bboy|\btoddler|\binfant|\bbaby\b/i, "child"],
+  [/\bphotographer|filmmaker|wildlife filmmaker/i, "filmmaker"],
+  [/\bmusher|sled[- ]dog/i, "musher"],
 ];
 
 const TREATMENT_RE =
@@ -99,13 +108,39 @@ const ATTACK_RE =
   /\b(near|outside|in|at|attack(?:ed|s)?|mauled|mauling|hunting|while|county|basin|trail|forest|park|campground)\b/i;
 
 const HUMAN_DEATH_RE =
-  /\b(killed|dead|dies|died|dying|fatal|fatally|fatality|fatalities|death|deaths|succumbed|pronounced dead|body was found|found dead)\b/i;
+  /(?<!non-)(?<!non\s)\b(killed|dead|dies|died|dying|fatal|fatally|fatality|fatalities|death|deaths|succumbed|pronounced dead|body was found|found dead)\b/i;
 const ANIMAL_KILLED_RE =
   /\b((?:the\s+)?(?:bear|grizzly|cougar|lion|moose|elk|animal)\s+(?:was\s+)?killed|killed\s+(?:the\s+)?(?:bear|grizzly|cougar|lion|moose|elk|animal)|(?:bear|grizzly|cougar)\s+killed\s+after)\b/gi;
+const PET_DEATH_RE =
+  /\b(?:(?:dog|puppy|pet|canine|cat|horse|livestock|calf|calves)\s+(?:was\s+)?(?:killed|dead|dies|died)|(?:killed|dead|dies|died|kills|killing)\s+(?:a\s+|the\s+|his\s+|her\s+)?(?:dog|puppy|pet|canine|cat|horse|calf))\b/gi;
 
 const SURVIVED_RE =
-  /\b(survived|survives|surviving|survivor|recovering|recovered|stable|hospitalized|hospitalised|in critical condition|in serious condition|in stable condition|listed as critical|hopeful.{0,40}vision)\b/i;
-const NONFATAL_INJURY_RE = /\b(maul(?:ed|ing|s)?|injur(?:ed|y|ies)|wounded|wound)\b/i;
+  /\b(survived|survives|surviving|survivor|recovering|recovered|stable|hospitalized|hospitalised|in critical condition|in serious condition|in stable condition|listed as critical|hopeful.{0,40}vision|not (?:a )?fatal|non-fatal|nonfatal)\b/i;
+const NONFATAL_INJURY_RE = /\b(maul(?:ed|ing|s)?|injur(?:ed|y|ies)|wounded|wound|hospitalized|hospitalised)\b/i;
+const CLOSE_CALL_RE =
+  /\b(close call|near[- ]miss|fended off|fought off|chased .{0,20}up (?:a |the )?tree|not seriously hurt)\b/i;
+
+const HUNTED_ANIMAL_RE = /\b(moose|elk)\s+(hunter|hunters|hunting|hunt)\b/gi;
+
+const SPECIES_AGENT: { species: Species; re: RegExp }[] = [
+  { species: "bear", re: /\b(grizzly|brown bear|black bear|polar bear|bears?)\b/i },
+  { species: "mountain_lion", re: /\b(mountain lions?|cougars?|pumas?)\b/i },
+  { species: "moose", re: /\bmoose\b/i },
+  { species: "elk", re: /\belk\b/i },
+];
+
+const YEAR_WORDS: Record<string, number> = {
+  one: 1,
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9,
+  ten: 10,
+};
 
 const REGION_ENTRIES: { abbr: string; name: string; country: Country; re: RegExp }[] = [
   ...Object.entries(US_STATE_NAMES)
@@ -165,17 +200,82 @@ function contextScore(text: string, index: number): number {
 }
 
 export function textReportsHumanDeath(text: string): boolean {
-  const cleaned = text.replace(ANIMAL_KILLED_RE, " ");
-  return HUMAN_DEATH_RE.test(cleaned);
+  const cleaned = text.replace(ANIMAL_KILLED_RE, " ").replace(PET_DEATH_RE, " ");
+  if (!HUMAN_DEATH_RE.test(cleaned)) return false;
+  if (PET_DEATH_RE.test(text) && !/\b(man|woman|hunter|hiker|teen|student|girl|boy|child|person|people|cyclist|photographer)\b/i.test(text)) {
+    return false;
+  }
+  return true;
+}
+
+export function textReportsSurvival(text: string): boolean {
+  return SURVIVED_RE.test(text);
 }
 
 export function applySeveritySanity(severity: Severity, text: string): Severity {
+  if (textReportsSurvival(text) && !textReportsHumanDeath(text)) {
+    if (severity === "property") return "property";
+    if (NONFATAL_INJURY_RE.test(text) || textReportsSurvival(text)) return "injury";
+    return "near_miss";
+  }
   if (textReportsHumanDeath(text)) {
     return severity === "property" ? "property" : "fatal";
   }
   if (severity === "property") return "property";
   if (SURVIVED_RE.test(text) || NONFATAL_INJURY_RE.test(text)) return "injury";
   return severity;
+}
+
+/** Fatal only if some source reports a human death; survival anywhere vetoes fatal. */
+export function deriveSeverityFromTexts(texts: string[], fallback?: Severity | null): Severity {
+  const blob = texts.filter(Boolean).join("\n");
+  if (!blob.trim()) return fallback && fallback !== "fatal" ? fallback : "near_miss";
+  const survived = textReportsSurvival(blob);
+  const death = texts.some((t) => textReportsHumanDeath(t));
+  if (survived) {
+    if (NONFATAL_INJURY_RE.test(blob)) return "injury";
+    return CLOSE_CALL_RE.test(blob) ? "near_miss" : "injury";
+  }
+  if (death) return "fatal";
+  if (NONFATAL_INJURY_RE.test(blob)) return "injury";
+  if (CLOSE_CALL_RE.test(blob)) return "near_miss";
+  if (fallback && fallback !== "fatal") return fallback;
+  return "near_miss";
+}
+
+/** Attacking animal, not the animal being hunted ("moose hunter" + grizzly → bear). */
+export function deriveSpecies(text: string, fallback?: string | null): Species | null {
+  const cleaned = text.replace(HUNTED_ANIMAL_RE, " hunter ");
+  const by = cleaned.match(
+    /\b(?:mauled|attacked|gored|trampled|bitten|chased|killed|charged)\s+by\s+(?:a\s+|an\s+)?(grizzly|brown bear|black bear|polar bear|bear|moose|elk|mountain lion|cougar|puma)\b/i,
+  );
+  const agent = cleaned.match(
+    /\b(grizzly|brown bear|black bear|polar bear|bear|moose|elk|mountain lion|cougar|puma)\s+(?:attack|maul|gore|trample|charge|chase|kill)/i,
+  );
+  const token = (by?.[1] ?? agent?.[1] ?? "").toLowerCase();
+  if (token) {
+    if (/grizzly|bear/.test(token)) return "bear";
+    if (/cougar|puma|mountain lion/.test(token)) return "mountain_lion";
+    if (token === "moose") return "moose";
+    if (token === "elk") return "elk";
+  }
+  for (const pat of SPECIES_AGENT) {
+    if (pat.re.test(cleaned)) return pat.species;
+  }
+  if (fallback === "bear" || fallback === "moose" || fallback === "elk" || fallback === "mountain_lion" || fallback === "other") {
+    return fallback;
+  }
+  return null;
+}
+
+export function deriveSubspecies(text: string, species: Species | null): string | null {
+  if (species === "bear") {
+    if (/grizzly|brown bear/i.test(text)) return "grizzly";
+    if (/black bear/i.test(text)) return "black";
+    if (/polar/i.test(text)) return "polar";
+  }
+  if (species === "mountain_lion" && /cougar|mountain lion/i.test(text)) return "cougar";
+  return null;
 }
 
 export function extractVictimSignals(
@@ -330,14 +430,34 @@ export function inferAttackLocation(text: string, fallback?: Partial<AttackLocat
   return { city, stateProvince, country };
 }
 
+function priorYearFromText(text: string, publishYear: number | null): number | null {
+  const yearsAfter = text.match(
+    /\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+years?\s+after\b/i,
+  );
+  if (yearsAfter && publishYear) {
+    const raw = yearsAfter[1].toLowerCase();
+    const n = YEAR_WORDS[raw] ?? Number(raw);
+    if (Number.isFinite(n) && n >= 1 && n <= 80) return publishYear - n;
+  }
+  const years = [...text.matchAll(/\b((?:19|20)\d{2})\b/g)].map((m) => Number(m[1]));
+  if (!years.length) return null;
+  if (publishYear) {
+    const prior = years.filter((y) => y < publishYear);
+    if (prior.length) return Math.max(...prior);
+  }
+  return years[0] ?? null;
+}
+
 export function extractIncidentDate(
   text: string,
   publishRaw?: string | Date | null,
 ): IncidentDateGuess {
   const published = parseIsoDay(publishRaw);
   const publishedAt = published ? isoDay(published) : null;
+  const publishYear = published?.getUTCFullYear() ?? null;
+  const priorYear = priorYearFromText(text, publishYear);
 
-  const iso = text.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
+  const iso = text.match(/\b((?:19|20)\d{2})-(\d{2})-(\d{2})\b/);
   if (iso) {
     const d = new Date(Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3])));
     if (!Number.isNaN(d.getTime())) {
@@ -358,9 +478,11 @@ export function extractIncidentDate(
     const day = Number(monthDay[2]);
     const year = monthDay[3]
       ? Number(monthDay[3])
-      : published
-        ? published.getUTCFullYear()
-        : new Date().getUTCFullYear();
+      : priorYear
+        ? priorYear
+        : published
+          ? published.getUTCFullYear()
+          : new Date().getUTCFullYear();
     if (month != null && day >= 1 && day <= 31) {
       const d = new Date(Date.UTC(year, month, day));
       if (!Number.isNaN(d.getTime())) {
@@ -382,9 +504,11 @@ export function extractIncidentDate(
     const month = MONTHS[dayMonth[2].toLowerCase().replace(".", "")];
     const year = dayMonth[3]
       ? Number(dayMonth[3])
-      : published
-        ? published.getUTCFullYear()
-        : new Date().getUTCFullYear();
+      : priorYear
+        ? priorYear
+        : published
+          ? published.getUTCFullYear()
+          : new Date().getUTCFullYear();
     if (month != null && day >= 1 && day <= 31) {
       const d = new Date(Date.UTC(year, month, day));
       if (!Number.isNaN(d.getTime())) {
@@ -401,7 +525,7 @@ export function extractIncidentDate(
   const weekday = text.match(
     /\b(?:on\s+|last\s+)?(Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)\b/i,
   );
-  if (weekday && published) {
+  if (weekday && published && !priorYear) {
     const wd = WEEKDAYS[weekday[1].toLowerCase()];
     if (wd != null) {
       const d = lastWeekdayOnOrBefore(published, wd);
@@ -412,6 +536,16 @@ export function extractIncidentDate(
         publishedAt,
       };
     }
+  }
+
+  if (priorYear) {
+    const d = new Date(Date.UTC(priorYear, 0, 1));
+    return {
+      occurredAt: isoDay(d),
+      dateDisplay: String(priorYear),
+      dateEstimated: true,
+      publishedAt,
+    };
   }
 
   if (publishedAt) {
@@ -432,33 +566,48 @@ export function qualityText(inc: Pick<SeedIncident, "title" | "summary">): strin
 /** Apply severity / attack-state / incident-date rules onto a parsed incident. */
 export function finalizeIncidentQuality(inc: SeedIncident): SeedIncident {
   const text = qualityText(inc);
+  const topic = classifyTopic(inc.title, inc.summary ?? "");
   const victim = extractVictimSignals(text, { name: inc.victimName, age: inc.victimAge });
   const loc = inferAttackLocation(text, {
     city: inc.city,
     stateProvince: inc.stateProvince,
     country: inc.country,
   });
-  const dates = extractIncidentDate(text, inc.publishedAt ?? inc.occurredAt);
+  const dates = extractIncidentDate(text, inc.publishedAt ?? null);
   const publishedAt = inc.publishedAt ?? dates.publishedAt;
   const explicitIncident = !dates.dateEstimated && dates.occurredAt;
-  const occurredAt = explicitIncident ? dates.occurredAt : inc.occurredAt && !inc.dateEstimated ? inc.occurredAt : dates.occurredAt;
-  const dateEstimated = explicitIncident ? false : occurredAt != null && (inc.dateEstimated || dates.dateEstimated);
-  const severity = applySeveritySanity(inc.severity, text);
+  const occurredAt = explicitIncident ? dates.occurredAt : dates.occurredAt ?? inc.occurredAt ?? null;
+  const dateEstimated = explicitIncident ? false : Boolean(dates.dateEstimated || (!dates.occurredAt && inc.dateEstimated));
+  const severity = deriveSeverityFromTexts([text], inc.severity);
+  const species = deriveSpecies(text, inc.species) ?? inc.species;
+  const subspecies = inc.subspecies ?? deriveSubspecies(text, species);
+  const topicFlag = topic.isIncident ? inc.topicFlag ?? null : `non_incident:${topic.reason}`;
 
   const treatmentCity = Boolean(inc.city && /utah|hospital|salt lake/i.test(inc.city));
   return {
     ...inc,
-    city: !treatmentCity && inc.city ? inc.city : loc.city ?? inc.city ?? null,
+    species,
+    subspecies,
+    city: !treatmentCity && inc.city && !/utah|hospital|salt lake/i.test(inc.city) ? inc.city : loc.city ?? inc.city ?? null,
     stateProvince: loc.stateProvince ?? inc.stateProvince ?? null,
     country: loc.country || inc.country,
     occurredAt: occurredAt ?? null,
     publishedAt: publishedAt ?? null,
     dateEstimated: Boolean(dateEstimated),
-    datePrecision: occurredAt ? (dateEstimated ? "unknown" : inc.datePrecision === "month" || inc.datePrecision === "year" ? inc.datePrecision : "exact") : "unknown",
+    datePrecision: occurredAt
+      ? dateEstimated
+        ? dates.dateDisplay && /^\d{4}$/.test(dates.dateDisplay)
+          ? "year"
+          : "unknown"
+        : inc.datePrecision === "month" || inc.datePrecision === "year"
+          ? inc.datePrecision
+          : "exact"
+      : "unknown",
     dateDisplay: dates.dateDisplay ?? inc.dateDisplay ?? occurredAt ?? "Date unknown",
     severity,
     victimName: victim.name,
     victimAge: victim.age,
+    topicFlag,
   };
 }
 
@@ -475,23 +624,23 @@ export type QualityFields = {
   dateEstimated: boolean | null;
   publishedAt: Date | string | null;
   subspecies: string | null;
+  species?: string | null;
+  topicFlag?: string | null;
 };
 
 export function preferIncidentFields(keep: QualityFields, other: QualityFields): QualityFields {
   const keepText = `${keep.title}\n${keep.summary}`;
   const otherText = `${other.title}\n${other.summary}`;
   const mergedText = `${keepText}\n${otherText}`;
-  const severity = applySeveritySanity(
-    (keep.severity === "fatal" || other.severity === "fatal" ? "fatal" : keep.severity) as Severity,
-    mergedText,
-  );
+  const severity = deriveSeverityFromTexts([keepText, otherText]);
+  const species = deriveSpecies(mergedText, keep.species ?? other.species);
   const loc = inferAttackLocation(mergedText, {
     city: keep.city ?? other.city,
     stateProvince: keep.stateProvince ?? other.stateProvince,
     country: (keep.country || other.country || "US") as Country,
   });
-  const keepDate = extractIncidentDate(keepText, keep.publishedAt ?? keep.occurredAt);
-  const otherDate = extractIncidentDate(otherText, other.publishedAt ?? other.occurredAt);
+  const keepDate = extractIncidentDate(keepText, keep.publishedAt);
+  const otherDate = extractIncidentDate(otherText, other.publishedAt);
   const keepExplicit = keepDate.occurredAt && !keepDate.dateEstimated;
   const otherExplicit = otherDate.occurredAt && !otherDate.dateEstimated;
   let occurredAt = keep.occurredAt;
@@ -526,6 +675,7 @@ export function preferIncidentFields(keep: QualityFields, other: QualityFields):
   const summary = keep.summary.length >= other.summary.length ? keep.summary : other.summary;
   const title = keep.title.length >= other.title.length ? keep.title : other.title;
 
+  const topic = classifyTopic(title, summary);
   return {
     title,
     summary,
@@ -538,6 +688,8 @@ export function preferIncidentFields(keep: QualityFields, other: QualityFields):
     datePrecision: datePrecision ?? null,
     dateEstimated: Boolean(dateEstimated),
     publishedAt: publishedAt instanceof Date ? isoDay(publishedAt) : publishedAt ?? null,
-    subspecies: keep.subspecies ?? other.subspecies ?? null,
+    subspecies: keep.subspecies ?? other.subspecies ?? deriveSubspecies(mergedText, species),
+    species,
+    topicFlag: topic.isIncident ? keep.topicFlag ?? other.topicFlag ?? null : `non_incident:${topic.reason}`,
   };
 }

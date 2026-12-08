@@ -203,10 +203,10 @@ async function findFuzzyEvent(
   const windowEnd = date ? new Date(date.getTime() + 14 * 86_400_000) : null;
   const places = extractPlaces(inc.title, inc.city);
   const where: {
-    species: string;
+    species?: { in: string[] };
     country?: string;
     OR?: Array<Record<string, unknown>>;
-  } = { species: inc.species };
+  } = { species: { in: ["bear", "moose", "elk", "mountain_lion", "other"] } };
   if (inc.country) where.country = inc.country;
   const or: Array<Record<string, unknown>> = [];
   if (date && windowStart && windowEnd) {
@@ -217,16 +217,17 @@ async function findFuzzyEvent(
   if (places[0]) or.push({ title: { contains: places[0].split(" ")[0] } });
   if (or.length) where.OR = or;
 
-  const candidates = await prisma.incident.findMany({
+    const candidates = await prisma.incident.findMany({
     where,
-    select: { ...select, sources: { select: { url: true } } },
-    take: 180,
+    select: { ...select, sources: { select: { url: true, title: true } }, topicFlag: true },
+    take: 250,
     orderBy: { createdAt: "desc" },
   });
 
   const incoming = {
     title: inc.title,
     occurredAt: inc.occurredAt,
+    publishedAt: inc.publishedAt,
     city: inc.city,
     stateProvince: inc.stateProvince,
     country: inc.country,
@@ -236,12 +237,15 @@ async function findFuzzyEvent(
     summary: inc.summary,
     victimName: inc.victimName,
     victimAge: inc.victimAge,
+    sourceTitles: inc.sources.map((s) => s.title).filter((t): t is string => Boolean(t)),
   };
 
   for (const row of candidates) {
+    if (row.topicFlag?.startsWith("non_incident")) continue;
     const hit = sameEvent(incoming, {
       title: row.title,
       occurredAt: row.occurredAt,
+      publishedAt: row.publishedAt,
       city: row.city,
       stateProvince: row.stateProvince,
       country: row.country,
@@ -249,6 +253,7 @@ async function findFuzzyEvent(
       sourceType: row.sourceType,
       urls: row.sources.map((s) => s.url),
       summary: row.summary,
+      sourceTitles: row.sources.map((s) => s.title).filter((t): t is string => Boolean(t)),
     });
     if (hit.match) {
       return {
@@ -318,11 +323,15 @@ export async function persistIncident(inc: SeedIncident) {
 
 export async function persistOrMerge(
   inc: SeedIncident,
-): Promise<{ action: "created" | "merged"; id: string; slug?: string }> {
-  const existing = await findExistingIncident(inc);
+): Promise<{ action: "created" | "merged" | "skipped"; id: string; slug?: string }> {
+  const located0 = withCoords(finalizeIncidentQuality(inc));
+  if (located0.topicFlag?.startsWith("non_incident")) {
+    return { action: "skipped", id: "", slug: undefined };
+  }
+  const existing = await findExistingIncident(located0);
   if (existing) {
-    await attachSources(existing.id, inc.sources);
-    const located = withCoords(finalizeIncidentQuality(inc));
+    await attachSources(existing.id, located0.sources);
+    const located = located0;
     const merged = preferIncidentFields(
       {
         title: existing.title,
@@ -337,6 +346,7 @@ export async function persistOrMerge(
         dateEstimated: existing.dateEstimated ?? null,
         publishedAt: existing.publishedAt ?? null,
         subspecies: existing.subspecies ?? null,
+        species: existing.species,
       },
       {
         title: located.title,
@@ -351,6 +361,7 @@ export async function persistOrMerge(
         dateEstimated: located.dateEstimated ?? null,
         publishedAt: located.publishedAt ?? null,
         subspecies: located.subspecies ?? null,
+        species: located.species,
       },
     );
     const placeBetter = incomingPlaceIsBetter(existing, located) && located.city;
@@ -378,12 +389,14 @@ export async function persistOrMerge(
         dateDisplay: merged.dateDisplay ?? existing.dateDisplay ?? undefined,
         datePrecision: merged.datePrecision ?? existing.datePrecision ?? "unknown",
         subspecies: merged.subspecies ?? existing.subspecies ?? undefined,
+        species: merged.species ?? located.species,
+        topicFlag: merged.topicFlag ?? undefined,
         publicationId: inc.publicationId ?? undefined,
       },
     });
     return { action: "merged", id: existing.id, slug: existing.slug };
   }
-  const row = await persistIncident(inc);
+  const row = await persistIncident(located0);
   return { action: "created", id: row.id, slug: row.slug };
 }
 
@@ -395,6 +408,7 @@ async function persistIncidentOnce(inc: SeedIncident) {
     slug,
     title: located.title,
     species: located.species,
+    topicFlag: located.topicFlag ?? null,
     subspecies: located.subspecies ?? null,
     occurredAt: located.occurredAt ? new Date(located.occurredAt) : null,
     publishedAt: located.publishedAt ? new Date(located.publishedAt) : null,
@@ -407,8 +421,8 @@ async function persistIncidentOnce(inc: SeedIncident) {
     country: located.country,
     lat: located.lat ?? null,
     lng: located.lng ?? null,
-    severity: inc.severity,
-    summary: inc.summary,
+    severity: located.severity,
+    summary: located.summary,
     sourceType: inc.sourceType,
     verified: inc.verified ?? false,
     firearmType: inc.firearmType ?? null,

@@ -26,6 +26,7 @@ prisma/*.db-journal
 logs/
 ingest-out.json
 crawl-out.json
+data/dedupe-merge-report-*.json
 
 # OS / IDE
 .DS_Store

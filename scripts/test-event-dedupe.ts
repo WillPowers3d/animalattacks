@@ -31,12 +31,14 @@ const cases: Case[] = [
     name: "Bella Coola follow-up vs elementary class wire",
     a: {
       title: "Pupils flee as grizzly attacks elementary class in B.C., injuring 11, some critically",
+      summary: "A grizzly attacked an elementary class near Bella Coola, injuring 11.",
       species: "bear",
       country: "CA",
       stateProvince: "MB",
     },
     b: {
       title: "Search continues for grizzly that attacked students, teachers at B.C. trail",
+      summary: "Search continues for the Bella Coola / Nuxalk Nation grizzly that attacked students.",
       species: "bear",
       country: "CA",
       stateProvince: "BC",
@@ -207,7 +209,8 @@ const cases: Case[] = [
   {
     name: "same-day near-identical titles",
     a: {
-      title: "Local woman recovering from bear attack",
+      title: "Local woman recovering from bear attack in Fort Frances",
+      summary: "A woman is recovering from a bear attack in Fort Frances, Ontario, on June 2.",
       occurredAt: "2024-06-02",
       city: "Fort Frances",
       stateProvince: "ON",
@@ -216,6 +219,7 @@ const cases: Case[] = [
     },
     b: {
       title: "Woman recovering from bear attack",
+      summary: "Woman recovering from bear attack in Fort Frances after the June 2 mauling.",
       occurredAt: "2024-06-02",
       city: "Fort Frances",
       stateProvince: "ON",
@@ -223,6 +227,59 @@ const cases: Case[] = [
       country: "CA",
     },
     want: true,
+  },
+  {
+    name: "Durango bedroom vs South Fork tent stay separate",
+    a: {
+      title: "Bear attacks woman in her Durango bedroom",
+      summary: "A black bear entered a home in Durango, Colorado, and attacked a woman in her bedroom.",
+      species: "bear",
+      country: "US",
+      occurredAt: "2026-11-12",
+    },
+    b: {
+      title: "Bear mauls camper in tent at South Fork campground",
+      summary: "A camper was mauled inside a tent at a campground in South Fork, Colorado.",
+      species: "bear",
+      country: "US",
+      occurredAt: "2026-11-12",
+    },
+    want: false,
+  },
+  {
+    name: "Montana girl yard vs campground stay separate",
+    a: {
+      title: "Montana 3-year-old girl attacked by bear in her yard",
+      summary: "A 3-year-old girl was attacked by a black bear in her yard in Montana on Aug. 10.",
+      species: "bear",
+      country: "US",
+      occurredAt: "2026-08-10",
+    },
+    b: {
+      title: "Bear attacks child in tent at Montana campground",
+      summary: "A child was attacked by a bear in a tent at a Montana campground on Aug. 10.",
+      species: "bear",
+      country: "US",
+      occurredAt: "2026-08-10",
+    },
+    want: false,
+  },
+  {
+    name: "Vermont terror plot is not the Hoaglin attack",
+    a: {
+      title: "Family shares update on 19-year-old Dawson Hoaglin after severe bear attack near Gardiner",
+      summary: "Dawson Hoaglin survived a grizzly attack near Gardiner, Montana, on Nov. 28.",
+      species: "bear",
+      country: "US",
+      occurredAt: "2026-11-28",
+    },
+    b: {
+      title: "College student accused of mass terror plot released to Vermont family",
+      summary: "A college student accused of a mass terror plot was released to family in Williston, Vermont.",
+      country: "US",
+      occurredAt: "2026-12-01",
+    },
+    want: false,
   },
 ];
 

@@ -88,6 +88,8 @@ export type SeedIncident = {
   combinationDefense?: boolean;
   attribution?: string | null;
   publicationId?: string | null;
+  /** null / omitted = incident. `non_incident` (optionally `:reason`) flags junk for review. */
+  topicFlag?: string | null;
   sources: { url: string; title?: string; publisher?: string }[];
 };
 

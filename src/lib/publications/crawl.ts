@@ -633,6 +633,11 @@ async function crawlOne(
         continue;
       }
       const written = await persistOrMerge(inc);
+      if (written.action === "skipped") {
+        skipped += 1;
+        samples.push({ title: inc.title, url: inc.sources[0].url, publication: pub.name, action: "skip-non-incident" });
+        continue;
+      }
       if (written.action === "merged") {
         skipped += 1;
         samples.push({ title: inc.title, url: inc.sources[0].url, publication: pub.name, action: "merge-reprint" });

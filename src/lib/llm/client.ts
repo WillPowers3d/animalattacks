@@ -454,7 +454,8 @@ If the article says the victim survived, survives, is recovering, is stable, was
 stateProvince is the state/province where the ATTACK happened, never where the victim was treated or hospitalized (ignore hospital / hometown / "from Utah" type cues).
 
 victimName and victimAge: extract when the article names or ages the victim.
-incidentDate: the date the attack happened as YYYY-MM-DD, NOT the article's publication date. Resolve phrases like "on Saturday" relative to the article publication date when given. Set dateEstimated true only if you had to guess.
+incidentDate: the date the attack happened as YYYY-MM-DD, NOT the article's publication date. Resolve phrases like "on Saturday" relative to the article publication date when given. If the article dates the attack to a prior year, use that year. Set dateEstimated true only if you had to guess.
+isHumanIncident: true only if an animal attacked, injured, or killed a human, or there was a credible close-call on a human. False for cars/pets/other-animals as the only victim, explainers, safety tips, warnings, retrospectives ("X years after"), and non-animal stories.
 
 Reply with a single JSON object only.`;
 
