@@ -5,12 +5,18 @@
  */
 
 import {
-  agesCompatible,
   distinctiveNameMatch,
   extractVictimSignals,
-  sharedDescriptors,
   type VictimSignals,
 } from "../ingest/quality";
+import {
+  deriveIncidentFields,
+  descriptorsCompatible,
+  placesCompatible,
+  sharedRarePhrase,
+  venuesConflict,
+  type DerivedIncident,
+} from "../ingest/derive";
 
 export type EventFields = {
   title: string;
@@ -24,6 +30,8 @@ export type EventFields = {
   summary?: string | null;
   victimName?: string | null;
   victimAge?: number | null;
+  sourceTitles?: string[];
+  publishedAt?: string | Date | null;
 };
 
 const STOP = new Set([
@@ -127,17 +135,20 @@ const PLACE_ALIASES: [RegExp, string][] = [
   [/\bbig\s+sky\b/i, "big sky"],
   [/\bcolumbia\s+falls\b/i, "columbia falls"],
   [/\bwest\s+yellowstone\b/i, "west yellowstone"],
+  [/(?<!\bwest )yellowstone\b/i, "yellowstone"],
   [/\bchoteau\b/i, "choteau"],
   [/\bcody\b/i, "cody"],
   [/\blander\b/i, "lander"],
   [/\bgardiner\b/i, "gardiner"],
   [/\bcinnabar\b/i, "cinnabar"],
+  [/\bdurango\b/i, "durango"],
+  [/\bsouth fork\b/i, "south fork"],
+  [/\bestes park\b/i, "estes park"],
   [/\bbozeman\b/i, "bozeman"],
   [/\bmissoula\b/i, "missoula"],
   [/\bkalispell\b/i, "kalispell"],
   [/\blivingston\b/i, "livingston"],
   [/\bglacier\s+(national\s+)?park\b/i, "glacier"],
-  [/\byellowstone\b/i, "yellowstone"],
   [/\bsummit\s+lake\b/i, "summit lake"],
   [/\bred\s+river\b/i, "red river"],
   [/\bcedar\s+crest\b/i, "cedar crest"],
@@ -150,28 +161,10 @@ const PLACE_ALIASES: [RegExp, string][] = [
   [/\bmetchosin\b/i, "metchosin"],
 ];
 
-const EVENT_TOKEN_GROUPS: string[][] = [
-  ["student", "students", "pupil", "pupils", "elementary", "school", "class", "teacher", "teachers"],
-  ["musician", "composer", "concert"],
-  ["infant", "month", "baby", "toddler", "10month"],
-  ["girl", "boy", "child", "children"],
-  ["polar"],
-  ["jogger", "runner", "hiker", "cyclist", "skier"],
-  ["alpaca"],
-  ["hunter", "hunting"],
-  ["teen", "teenager", "teenage"],
-];
-
-/** Park-vs-town / basin-vs-gateway pairs that describe the same attack area. */
-const NEARBY_PLACE_GROUPS: string[][] = [
-  ["gardiner", "yellowstone", "west yellowstone", "cinnabar", "park county"],
-  ["glacier", "west glacier", "columbia falls", "whitefish"],
-  ["banff", "canmore", "lake louise"],
-  ["jasper", "hiawatha"],
-];
-
-/** Incident-date window for event-level matching (follow-ups a few days later still count). */
-export const EVENT_DATE_WINDOW_DAYS = 10;
+/** Incident-date window for place+date matches. Follow-up coverage can lag the event. */
+export const EVENT_DATE_WINDOW_DAYS = 7;
+export const NAME_DATE_WINDOW_DAYS = 21;
+export const FOLLOWUP_WINDOW_DAYS = 14;
 
 export function normalizeEventTitle(title: string): string {
   return title
@@ -225,20 +218,8 @@ export function extractPlaces(text: string, city?: string | null): string[] {
   return [...found];
 }
 
-export function placesNearby(a: string[], b: string[]): boolean {
-  for (const group of NEARBY_PLACE_GROUPS) {
-    const set = new Set(group);
-    if (a.some((p) => set.has(p)) && b.some((p) => set.has(p))) return true;
-  }
-  return false;
-}
-
 function eventBlob(e: EventFields): string {
   return `${e.title} ${e.summary ?? ""}`;
-}
-
-function eventPlaces(e: EventFields): string[] {
-  return extractPlaces(eventBlob(e), e.city);
 }
 
 function eventVictim(e: EventFields): VictimSignals {
@@ -271,34 +252,6 @@ function daysApart(a: string, b: string): number {
   const da = Date.parse(`${a}T00:00:00Z`);
   const db = Date.parse(`${b}T00:00:00Z`);
   return Math.abs(da - db) / 86_400_000;
-}
-
-function datesCompatible(
-  a?: string | Date | null,
-  b?: string | Date | null,
-  windowDays = EVENT_DATE_WINDOW_DAYS,
-): boolean {
-  const aa = dateStamp(a);
-  const bb = dateStamp(b);
-  if (!aa || !bb) return true;
-  return daysApart(aa, bb) <= windowDays;
-}
-
-function sharedEventGroup(aTokens: string[], bTokens: string[]): boolean {
-  const A = new Set(aTokens);
-  const B = new Set(bTokens);
-  for (const group of EVENT_TOKEN_GROUPS) {
-    const aHit = group.some((t) => A.has(t));
-    const bHit = group.some((t) => B.has(t));
-    if (aHit && bHit) return true;
-  }
-  return false;
-}
-
-function sharedPlaces(a: EventFields, b: EventFields): string[] {
-  const pa = eventPlaces(a);
-  const pb = eventPlaces(b);
-  return pa.filter((p) => pb.includes(p));
 }
 
 const REGION_FROM_TITLE: [RegExp, string][] = [
@@ -334,18 +287,6 @@ export function inferRegion(title: string, state?: string | null): string | null
   return null;
 }
 
-function sameStateOrUnknown(
-  a?: string | null,
-  b?: string | null,
-  aTitle?: string,
-  bTitle?: string,
-): boolean {
-  const ra = inferRegion(aTitle ?? "", a);
-  const rb = inferRegion(bTitle ?? "", b);
-  if (!ra || !rb) return true;
-  return ra === rb;
-}
-
 function sameCountryOrUnknown(a?: string | null, b?: string | null): boolean {
   if (!a || !b) return true;
   return a.toUpperCase() === b.toUpperCase();
@@ -362,134 +303,307 @@ export function urlsShareReprintPath(aUrls: string[] = [], bUrls: string[] = [])
   return false;
 }
 
-export function locationCompatible(a: EventFields, b: EventFields): { ok: boolean; reason: string } {
-  const placesA = eventPlaces(a);
-  const placesB = eventPlaces(b);
-  const shared = placesA.filter((p) => placesB.includes(p));
-  if (shared.length) return { ok: true, reason: "shared-place" };
-  if (placesNearby(placesA, placesB)) return { ok: true, reason: "nearby-place" };
+export type EventMatch = { match: boolean; reason: string; score: number; anchor: string | null };
 
-  const ra = inferRegion(eventBlob(a), a.stateProvince);
-  const rb = inferRegion(eventBlob(b), b.stateProvince);
-  if (ra && rb && ra !== rb) {
-    return { ok: false, reason: "different-state" };
-  }
-  if (placesA.length && placesB.length) {
-    return { ok: false, reason: "conflicting-place" };
-  }
-  if (ra && rb && ra === rb) return { ok: true, reason: "same-state" };
-  return { ok: true, reason: "location-unknown" };
+function deriveFromEvent(e: EventFields): DerivedIncident {
+  return deriveIncidentFields({
+    title: e.title,
+    summary: e.summary ?? "",
+    publishedAt: e.publishedAt ?? null,
+    sources: (e.sourceTitles ?? []).map((title) => ({ title })),
+  });
 }
 
-export function sameEvent(a: EventFields, b: EventFields): { match: boolean; reason: string; score: number } {
-  if (a.species && b.species && a.species !== b.species) {
-    return { match: false, reason: "species", score: 0 };
+export type DateMatchMode = "name" | "phrase" | "place";
+
+function eventYearOf(d: DerivedIncident): number | null {
+  if (d.eventYear) return d.eventYear;
+  if (d.dateExplicit && d.occurredAt) return Number(d.occurredAt.slice(0, 4));
+  if (d.dateDisplay && /^\d{4}$/.test(d.dateDisplay)) return Number(d.dateDisplay);
+  return null;
+}
+
+function yearsConflict(a: DerivedIncident, b: DerivedIncident): boolean {
+  const ya = eventYearOf(a);
+  const yb = eventYearOf(b);
+  return Boolean(ya && yb && ya !== yb);
+}
+
+function namesConflict(a: DerivedIncident, b: DerivedIncident): boolean {
+  if (!a.victim.name || !b.victim.name) return false;
+  return !distinctiveNameMatch(a.victim, b.victim);
+}
+
+/**
+ * Hard-block different event years or explicit dates more than ~7 days apart.
+ * Estimated publish dates are not event dates and do not participate in the hard block.
+ */
+export function datesAllowMatch(a: DerivedIncident, b: DerivedIncident, mode: DateMatchMode): boolean {
+  if (yearsConflict(a, b)) return false;
+  const aExp = Boolean(a.dateExplicit && a.occurredAt);
+  const bExp = Boolean(b.dateExplicit && b.occurredAt);
+  if (aExp && bExp) {
+    const window = mode === "place" ? EVENT_DATE_WINDOW_DAYS : NAME_DATE_WINDOW_DAYS;
+    return daysApart(a.occurredAt!, b.occurredAt!) <= window;
   }
-  if (!sameCountryOrUnknown(a.country, b.country)) {
-    return { match: false, reason: "country", score: 0 };
+  if (!aExp && !bExp) {
+    return mode === "name" || mode === "phrase";
   }
-  if (!datesCompatible(a.occurredAt, b.occurredAt)) {
-    return { match: false, reason: "date-window", score: 0 };
+  const explicit = aExp ? a : b;
+  const other = aExp ? b : a;
+  const otherDay = other.publishedAt ?? (other.dateEstimated ? other.occurredAt : null);
+  if (!explicit.occurredAt) return mode !== "place";
+  if (!otherDay) return mode === "name" || mode === "phrase";
+  const delta = daysApart(explicit.occurredAt, otherDay);
+  if (mode === "place") return delta <= FOLLOWUP_WINDOW_DAYS;
+  return delta <= NAME_DATE_WINDOW_DAYS;
+}
+
+function derivedSpecies(d: DerivedIncident, fallback?: string | null): string | null {
+  return d.species ?? fallback ?? null;
+}
+
+function statesCompatible(a: DerivedIncident, b: DerivedIncident, nameMatch: boolean): boolean {
+  if (nameMatch) return true;
+  if (a.placeGroup && b.placeGroup && a.placeGroup === b.placeGroup) return true;
+  const sa = a.stateProvince;
+  const sb = b.stateProvince;
+  if (!sa || !sb) return true;
+  return sa === sb;
+}
+
+/** Species / state / date compatibility used to stop union-find chaining. */
+export function pairCompatible(
+  a: DerivedIncident,
+  b: DerivedIncident,
+  opts: { nameMatch?: boolean; mode?: DateMatchMode } = {},
+): boolean {
+  const nameMatch = Boolean(opts.nameMatch);
+  const mode = opts.mode ?? (nameMatch ? "name" : "place");
+  const sa = a.species;
+  const sb = b.species;
+  if (sa && sb && sa !== sb) return false;
+  if (yearsConflict(a, b)) return false;
+  if (namesConflict(a, b)) return false;
+  if (!statesCompatible(a, b, nameMatch)) return false;
+  if (!datesAllowMatch(a, b, mode)) return false;
+  if (!nameMatch) {
+    const places = placesCompatible(a.places, b.places);
+    if (places.reason === "conflicting-place") return false;
+    if (venuesConflict(a.venues, b.venues)) return false;
   }
+  return true;
+}
+
+export function locationCompatible(a: EventFields, b: EventFields): { ok: boolean; reason: string } {
+  const da = deriveFromEvent(a);
+  const db = deriveFromEvent(b);
+  const places = placesCompatible(da.places, db.places);
+  if (places.ok) return { ok: true, reason: places.reason };
+  if (places.reason === "conflicting-place") return { ok: false, reason: "conflicting-place" };
+  if (da.stateProvince && db.stateProvince && da.stateProvince !== db.stateProvince) {
+    return { ok: false, reason: "different-state" };
+  }
+  return { ok: false, reason: places.reason };
+}
+
+export function sameEvent(a: EventFields, b: EventFields): EventMatch {
+  const ta0 = significantTokens(a.title);
+  const tb0 = significantTokens(b.title);
+  const score = jaccard(ta0, tb0);
 
   if (a.sourceType === "ammoland" || b.sourceType === "ammoland") {
-    const ta0 = significantTokens(a.title);
-    const tb0 = significantTokens(b.title);
-    return { match: false, reason: "weingarten-guard", score: jaccard(ta0, tb0) };
+    return { match: false, reason: "weingarten-guard", score, anchor: null };
   }
+
+  const da = deriveFromEvent(a);
+  const db = deriveFromEvent(b);
 
   if (urlsShareReprintPath(a.urls, b.urls)) {
-    return { match: true, reason: "reprint-path", score: 1 };
+    if (yearsConflict(da, db) || namesConflict(da, db)) {
+      return { match: false, reason: "reprint-year-conflict", score, anchor: null };
+    }
+    return { match: true, reason: "reprint-path", score: 1, anchor: "reprint-path" };
   }
 
-  const loc = locationCompatible(a, b);
-  const va = eventVictim(a);
-  const vb = eventVictim(b);
+  if (!da.topic.isIncident || !db.topic.isIncident) {
+    return { match: false, reason: "non-incident", score, anchor: null };
+  }
+
+  const sa = derivedSpecies(da, a.species ?? null);
+  const sb = derivedSpecies(db, b.species ?? null);
+  if (sa && sb && sa !== sb) {
+    return { match: false, reason: "species", score, anchor: null };
+  }
+  if (!sameCountryOrUnknown(da.country || a.country, db.country || b.country)) {
+    return { match: false, reason: "country", score, anchor: null };
+  }
+  if (yearsConflict(da, db)) {
+    return { match: false, reason: "year-conflict", score, anchor: null };
+  }
+  if (namesConflict(da, db)) {
+    return { match: false, reason: "victim-conflict", score, anchor: null };
+  }
+
+  const va = da.victim.name ? da.victim : eventVictim(a);
+  const vb = db.victim.name ? db.victim : eventVictim(b);
 
   if (distinctiveNameMatch(va, vb)) {
-    return { match: true, reason: "victim-name", score: 0.95 };
+    if (!pairCompatible(da, db, { nameMatch: true, mode: "name" })) {
+      return { match: false, reason: "name-incompatible", score, anchor: null };
+    }
+    return { match: true, reason: "victim-name", score: 0.95, anchor: `victim-name:${va.lastName ?? va.name}` };
   }
 
-  const placesA = eventPlaces(a);
-  const placesB = eventPlaces(b);
-  if (placesA.length && placesB.length && !placesA.some((p) => placesB.includes(p)) && !placesNearby(placesA, placesB)) {
-    return { match: false, reason: "conflicting-place", score: 0 };
+  const rare = sharedRarePhrase(da.text, db.text);
+  if (rare && pairCompatible(da, db, { nameMatch: true, mode: "phrase" }) && (!sa || !sb || sa === sb)) {
+    return { match: true, reason: "distinctive-phrase", score: 0.9, anchor: `phrase:${rare}` };
   }
 
-  const ta = significantTokens(a.title);
-  const tb = significantTokens(b.title);
-  const score = jaccard(ta, tb);
-  const places = sharedPlaces(a, b);
-  const place = places[0] ?? (placesNearby(placesA, placesB) ? (placesA[0] ?? placesB[0]) : null);
-  const group = sharedEventGroup(ta, tb);
-  const schoolGroup = sharedEventGroup(
-    ta.filter((t) => EVENT_TOKEN_GROUPS[0].includes(t)),
-    tb.filter((t) => EVENT_TOKEN_GROUPS[0].includes(t)),
-  );
-  const titleRegionMatch =
-    Boolean(inferRegion(a.title)) && inferRegion(a.title) === inferRegion(b.title);
-  const stateOk =
-    loc.ok ||
-    sameStateOrUnknown(a.stateProvince, b.stateProvince, a.title, b.title) ||
-    Boolean(place) ||
-    titleRegionMatch;
-
-  if (score >= 0.55 && stateOk) {
-    return { match: true, reason: "title-jaccard", score };
+  const places = placesCompatible(da.places, db.places);
+  if (!places.ok) {
+    return { match: false, reason: places.reason, score, anchor: null };
+  }
+  if (venuesConflict(da.venues, db.venues)) {
+    return { match: false, reason: "conflicting-venue", score, anchor: null };
+  }
+  if (!datesAllowMatch(da, db, "place")) {
+    return { match: false, reason: "date-window", score, anchor: null };
+  }
+  if (!da.dateExplicit && !db.dateExplicit) {
+    return { match: false, reason: "no-explicit-date", score, anchor: null };
+  }
+  if (!descriptorsCompatible(da.victim, db.victim, da.text, db.text)) {
+    return { match: false, reason: "descriptor-conflict", score, anchor: null };
+  }
+  if (!statesCompatible(da, db, false)) {
+    return { match: false, reason: "different-state", score, anchor: null };
+  }
+  if (!sa || !sb) {
+    return { match: false, reason: "species-unknown", score, anchor: null };
   }
 
-  const broadPlace = Boolean(
-    place && /vancouver island|yellowstone|glacier|banff|north shore/.test(place),
-  );
-  const placeTitleFloor = broadPlace ? 0.42 : 0.24;
-  if (place && (score >= placeTitleFloor || group) && stateOk) {
-    return { match: true, reason: place && group ? "place+event-tokens" : "place+title", score };
+  const placeKey = places.shared[0] ?? da.placeGroup ?? "place";
+  return {
+    match: true,
+    reason: `species+place+date:${places.reason}`,
+    score: Math.max(score, 0.8),
+    anchor: `species+place+date:${placeKey}`,
+  };
+}
+
+export type ClusterInfo<T extends EventFields> = {
+  members: T[];
+  derived: DerivedIncident[];
+  anchor: string;
+};
+
+function keeperIndex(idxs: number[], derived: DerivedIncident[]): number {
+  let best = idxs[0];
+  let bestRank = -Infinity;
+  for (const i of idxs) {
+    const d = derived[i];
+    let n = 0;
+    if (d.victim.name) n += 12;
+    if (d.dateExplicit) n += 10;
+    else if (d.occurredAt) n += 3;
+    if (d.stateProvince) n += 4;
+    if (d.topic.isIncident) n += 2;
+    if (n > bestRank) {
+      bestRank = n;
+      best = i;
+    }
+  }
+  return best;
+}
+
+/**
+ * Union-find over pairwise strong matches. A union is refused when any member
+ * of one component is incompatible with any member of the other on
+ * species / state / date / specific place — no chaining through the newest row.
+ * After unions, every remaining member is re-checked against the cluster keeper.
+ */
+export function clusterEventsWithMeta<T extends EventFields>(rows: T[]): ClusterInfo<T>[] {
+  const derived = rows.map(deriveFromEvent);
+  const n = rows.length;
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const members: number[][] = Array.from({ length: n }, (_, i) => [i]);
+  const anchors = new Map<number, string>();
+
+  const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+
+  const union = (i: number, j: number, anchor: string) => {
+    const ri = find(i);
+    const rj = find(j);
+    if (ri === rj) return;
+    const a = members[ri];
+    const b = members[rj];
+    for (const x of a) {
+      for (const y of b) {
+        const named = distinctiveNameMatch(derived[x].victim, derived[y].victim);
+        if (!pairCompatible(derived[x], derived[y], { nameMatch: named, mode: named ? "name" : "place" })) return;
+      }
+    }
+    parent[rj] = ri;
+    members[ri] = a.concat(b);
+    members[rj] = [];
+    anchors.set(ri, anchors.get(ri) ?? anchor);
+  };
+
+  for (let i = 0; i < n; i++) {
+    if (!derived[i].topic.isIncident) continue;
+    for (let j = i + 1; j < n; j++) {
+      if (!derived[j].topic.isIncident) continue;
+      const hit = sameEvent(rows[i], rows[j]);
+      if (hit.match) union(i, j, hit.anchor ?? hit.reason);
+    }
   }
 
-  if (place && score >= 0.22 && group) {
-    return { match: true, reason: "place+weak-title+tokens", score };
-  }
+  const used = new Set<number>();
+  const out: ClusterInfo<T>[] = [];
 
-  if (schoolGroup && (place || titleRegionMatch) && score >= 0.06) {
-    return { match: true, reason: "school-group-wire", score };
-  }
+  const emitFrom = (idxs: number[], anchor: string) => {
+    if (!idxs.length) return;
+    const unique = [...new Set(idxs)].filter((i) => !used.has(i));
+    if (!unique.length) return;
+    if (unique.length === 1) {
+      used.add(unique[0]);
+      out.push({
+        members: [rows[unique[0]]],
+        derived: [derived[unique[0]]],
+        anchor: "singleton",
+      });
+      return;
+    }
+    const keep = keeperIndex(unique, derived);
+    const keepers: number[] = [];
+    const leftover: number[] = [];
+    for (const i of unique) {
+      if (i === keep || sameEvent(rows[keep], rows[i]).match) keepers.push(i);
+      else leftover.push(i);
+    }
+    for (const i of keepers) used.add(i);
+    out.push({
+      members: keepers.map((k) => rows[k]),
+      derived: keepers.map((k) => derived[k]),
+      anchor,
+    });
+    if (leftover.length) emitFrom(leftover, "rescued");
+  };
 
-  const cityA = (a.city ?? "").toLowerCase();
-  const cityB = (b.city ?? "").toLowerCase();
-  const bothDated = Boolean(dateStamp(a.occurredAt) && dateStamp(b.occurredAt));
-  if (cityA && cityA === cityB && score >= 0.4 && bothDated && datesCompatible(a.occurredAt, b.occurredAt, 3)) {
-    return { match: true, reason: "same-city-title", score };
+  const seenRoot = new Set<number>();
+  for (let i = 0; i < n; i++) {
+    const r = find(i);
+    if (seenRoot.has(r)) continue;
+    seenRoot.add(r);
+    const idxs = members[r].length ? members[r] : [i];
+    emitFrom(idxs, anchors.get(r) ?? "singleton");
   }
-
-  const age = agesCompatible(va, vb);
-  const desc = sharedDescriptors(va, vb);
-  if (loc.ok && age === "exact") {
-    return { match: true, reason: "victim-age", score: Math.max(score, 0.5) };
-  }
-  if (loc.ok && age === "band" && (desc.length > 0 || Boolean(place) || loc.reason === "same-state" || loc.reason === "nearby-place" || loc.reason === "shared-place")) {
-    return { match: true, reason: "victim-signals", score: Math.max(score, 0.45) };
-  }
-
-  return { match: false, reason: "no-match", score };
+  return out;
 }
 
 export function clusterEvents<T extends EventFields>(rows: T[]): T[][] {
-  const clusters: T[][] = [];
-  const assigned = new Array(rows.length).fill(false);
-  for (let i = 0; i < rows.length; i++) {
-    if (assigned[i]) continue;
-    const group = [rows[i]];
-    assigned[i] = true;
-    for (let j = i + 1; j < rows.length; j++) {
-      if (assigned[j]) continue;
-      if (group.some((g) => sameEvent(g, rows[j]).match)) {
-        group.push(rows[j]);
-        assigned[j] = true;
-      }
-    }
-    clusters.push(group);
-  }
-  return clusters;
+  return clusterEventsWithMeta(rows).map((c) => c.members);
 }
 
 export function eventFingerprint(inc: EventFields): string {

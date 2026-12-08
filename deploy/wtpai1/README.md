@@ -74,6 +74,36 @@ If no LLM is reachable, ingest still exits 0 using heuristic parsing.
 A second run immediately after should skip already-seen URLs (0 extra LLM calls
 for those items).
 
+## Duplicate cleanup (after pulling this revision)
+
+Clone at `~/Projects/animalattacks-ingest`, env from `~/.config/animalattacks/ingest.env`.
+
+```bash
+cd ~/Projects/animalattacks-ingest
+set -a && . ~/.config/animalattacks/ingest.env && set +a
+
+DB="${DATABASE_URL#file:}"
+cp "$DB" "${DB}.bak-$(date -u +%Y%m%dT%H%M%SZ)"
+
+git fetch origin main
+git checkout --detach origin/main
+npm ci
+npx prisma generate
+npx prisma db push
+
+# Dry run: prints clusters (titles, re-derived fields, matching anchor),
+# field corrections, and flagged non-incidents; writes data/dedupe-merge-report-*.json
+npm run dedupe:merge
+
+# After reviewing the report:
+npm run dedupe:merge -- --apply --backup-confirmed
+
+# Only if you also want flagged junk (cars, pets-only, explainers) deleted:
+npm run dedupe:merge -- --apply --backup-confirmed --remove-non-incidents
+```
+
+`--apply` without `--backup-confirmed` is refused (exit 2). Default apply flags non-incidents (`topicFlag`) and does not delete them. Source rows are always reattached; if two incidents share a URL, the report logs `duplicateUrlsOnKeep` instead of dropping a Source.
+
 ## Database
 
 `DATABASE_URL` is the only DB setting. Desktop default is the local SQLite file.

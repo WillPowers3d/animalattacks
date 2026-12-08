@@ -247,7 +247,8 @@ Cursor file: `data/digest-cursor.json`. HTTP: `GET /api/digest` (`?format=md`, `
 | --- | --- |
 | `npm run dev` | Next.js dev server |
 | `npm run build` | Production build |
-| `npm test` | Matcher, dedupe, Facebook, digest, dead-host, landmark, LLM client, ingest-order checks |
+| `npm test` | Matcher, dedupe, Facebook, digest, dead-host, landmark, LLM client, ingest-order, incident-quality checks |
+| `npm run dedupe:merge` | Dry-run event merge + field corrections + non-incident flags (JSON report under `data/`) |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run db:push` / `db:seed` / `db:reset` | Sync / load / recreate the database |
 | `npm run parse:weingarten` | Re-parse `data/sources/` |

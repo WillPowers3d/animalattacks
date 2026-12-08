@@ -19,6 +19,7 @@ export const enrichmentSchema = z.object({
   victimAge: z.number().int().nullable().optional(),
   incidentDate: z.string().nullable().optional(),
   dateEstimated: z.boolean().nullable().optional(),
+  isHumanIncident: z.boolean().nullable().optional(),
 });
 
 export type EnrichmentFields = z.infer<typeof enrichmentSchema>;
@@ -41,6 +42,7 @@ export const ENRICHMENT_JSON_SCHEMA = {
     victimAge: { type: ["integer", "null"] },
     incidentDate: { type: ["string", "null"] },
     dateEstimated: { type: ["boolean", "null"] },
+    isHumanIncident: { type: ["boolean", "null"] },
   },
   required: [
     "city",
@@ -56,6 +58,7 @@ export const ENRICHMENT_JSON_SCHEMA = {
     "victimAge",
     "incidentDate",
     "dateEstimated",
+    "isHumanIncident",
   ],
 } as const;
 
@@ -148,6 +151,7 @@ export function parseEnrichment(raw: unknown): EnrichmentFields | null {
     victimAge: coerceAge(rec.victimAge),
     incidentDate: coerceIncidentDate(rec.incidentDate),
     dateEstimated: coerceBool(rec.dateEstimated),
+    isHumanIncident: coerceBool(rec.isHumanIncident),
   };
   const parsed = enrichmentSchema.safeParse(coerced);
   return parsed.success ? parsed.data : null;
@@ -178,6 +182,9 @@ export function applyEnrichment(inc: SeedIncident, parsed: EnrichmentFields): Se
     if (!next.dateEstimated) next.datePrecision = "exact";
   } else if (parsed.dateEstimated != null) {
     next.dateEstimated = parsed.dateEstimated;
+  }
+  if (parsed.isHumanIncident === false) {
+    next.topicFlag = next.topicFlag?.startsWith("non_incident") ? next.topicFlag : "non_incident:llm";
   }
   for (const key of PROTECTED_KEYS) {
     (next as unknown as Record<string, unknown>)[key] = inc[key];

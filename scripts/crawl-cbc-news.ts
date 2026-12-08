@@ -109,7 +109,7 @@ async function main() {
     }
     const result = await persistOrMerge(inc);
     if (result.action === "created") created += 1;
-    else merged += 1;
+    else if (result.action === "merged") merged += 1;
     samples.push(`${result.action} ${inc.title}`);
   }
 

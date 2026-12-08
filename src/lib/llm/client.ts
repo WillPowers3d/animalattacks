@@ -449,12 +449,13 @@ Do not invent facts. If a field is unknown, use null.
 Never change or output replacements for title, species, sources, sourceType, or verified — those are fixed.
 
 Allowed severity values: fatal, injury, near_miss, property.
-If the article says the victim survived, survives, is recovering, is stable, was hospitalized, or is in critical condition, severity must be injury (or near_miss / property if there was no injury), NOT fatal — unless the article explicitly reports a human death.
+Fatal only if a person died in THIS event. Hospitalized / survived / recovering does not override an explicit this-event death. Do not mark fatal from tally, tips, or profile articles. If someone survived and nobody died, use injury (or near_miss if there was no injury).
 
-stateProvince is the state/province where the ATTACK happened, never where the victim was treated or hospitalized (ignore hospital / hometown / "from Utah" type cues).
+stateProvince is the state/province where the ATTACK happened, never where the victim was treated or hospitalized (ignore hospital / hometown / "from Utah" type cues). "Florida hiker" in Glacier is Montana.
 
 victimName and victimAge: extract when the article names or ages the victim.
-incidentDate: the date the attack happened as YYYY-MM-DD, NOT the article's publication date. Resolve phrases like "on Saturday" relative to the article publication date when given. Set dateEstimated true only if you had to guess.
+incidentDate: the date the attack happened as YYYY-MM-DD, NOT the article's publication date. Never use years from phrases like "since 1998", "first in decades", statistics, or history. Never use a YYYY-01-01 placeholder. Prefer an explicit event date; otherwise resolve "Friday" / "last week" relative to the article date and set dateEstimated true.
+isHumanIncident: true if the text describes a person attacked, injured, killed, charged after a fatal attack, or stomped (including Spanish/French). False only when no human victim is involved (parked cars, pets-only, explainers with no victim, non-animal stories such as a terror plot). A sled-dog musher or dog walker is a human victim.
 
 Reply with a single JSON object only.`;
 

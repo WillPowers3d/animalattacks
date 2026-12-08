@@ -3,6 +3,7 @@ import { geocodeIncident, offsetCoord } from "../geo";
 import { inferLandmarkPlace } from "../publications/landmarks";
 import { matchAnimalAttack } from "../publications/match";
 import { finalizeIncidentQuality } from "./quality";
+import { classifyTopic } from "./topic";
 
 export type FacebookPost = {
   id: string;
@@ -254,6 +255,7 @@ export function facebookToIncident(post: FacebookPost): SeedIncident | null {
   const text = post.message;
   const hit = matchAnimalAttack(text, "");
   if (!hit.matched) return null;
+  if (!classifyTopic(text.slice(0, 180), text).isIncident) return null;
   const species = hit.species === "other" ? "bear" : hit.species;
   const loc = inferFacebookLocation(text);
   const geo = offsetCoord(geocodeIncident(loc), post.id);
