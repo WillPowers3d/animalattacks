@@ -212,6 +212,14 @@ function testSeveritySanity() {
     applySeveritySanity("fatal", "Man killed in fatal grizzly attack near West Yellowstone") === "fatal",
     "explicit death stays fatal",
   );
+  assert(
+    applySeveritySanity("fatal", "The hunter shot and killed the bear to stop the attack") !== "fatal",
+    "hunter shot and killed the bear is not human fatal",
+  );
+  assert(
+    applySeveritySanity("fatal", "he sustained significant but not life-threatening injuries") === "injury",
+    "not life-threatening is injury",
+  );
   const survived = heuristicParse(HOAGLIN[2]);
   assert(survived.severity === "injury", "heuristic survived headline is injury");
   const utah = heuristicParse(HOAGLIN[0]);

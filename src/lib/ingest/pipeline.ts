@@ -1,5 +1,5 @@
-import type { SeedIncident } from "../types";
-import { preferIncidentFields, type QualityFields } from "./quality";
+import type { SeedIncident, SourceType } from "../types";
+import { preferIncidentFields, sourcePriority, type QualityFields } from "./quality";
 import { sameEvent, type EventFields } from "../publications/event-dedupe";
 import { matchAnimalAttack } from "../publications/match";
 import type { NewsItem } from "./news";
@@ -57,6 +57,10 @@ function defaultLooksLikeAttack(title: string, snippet: string): boolean {
   return matchAnimalAttack(title, snippet).matched;
 }
 
+function sourceUrl(c: Candidate): string {
+  return c.inc.sources[0]?.url ?? c.item.url;
+}
+
 function asEvent(inc: SeedIncident): EventFields {
   return {
     title: inc.title,
@@ -95,13 +99,22 @@ function clusterCandidates(rows: Candidate[]): Candidate[][] {
 function pickBest(rows: Candidate[]): Candidate {
   return [...rows].sort((a, b) => {
     const score = (c: Candidate) =>
+      sourcePriority(sourceUrl(c), c.inc.sourceType) +
       (c.inc.victimName ? 8 : 0) +
       (c.inc.victimAge ? 4 : 0) +
       (c.inc.dateEstimated ? 0 : c.inc.occurredAt ? 6 : 0) +
+      (c.inc.subspecies ? 4 : 0) +
       (c.inc.stateProvince ? 3 : 0) +
       Math.min(4, (c.inc.summary?.length ?? 0) / 200);
     return score(b) - score(a);
   })[0];
+}
+
+function bestSourceType(rows: Candidate[]): SourceType {
+  const ranked = [...rows].sort(
+    (a, b) => sourcePriority(sourceUrl(b), b.inc.sourceType) - sourcePriority(sourceUrl(a), a.inc.sourceType),
+  )[0];
+  return ranked.inc.sourceType;
 }
 
 /**
@@ -136,7 +149,7 @@ export async function processNewsItems(
       deps.seen.record(urlKey, hash, "skipped-prefilter");
       continue;
     }
-    if (!looksLikeAttack(item.title, item.contentSnippet ?? "")) {
+    if (!looksLikeAttack(item.title, `${item.contentSnippet ?? ""}\n${item.body ?? ""}`)) {
       skipped += 1;
       samples.push({ title: inc.title, url, action: "irrelevant", reason: "skipped-prefilter" });
       deps.seen.record(urlKey, hash, "irrelevant");
@@ -239,6 +252,7 @@ export async function processNewsItems(
       dateEstimated: combined.dateEstimated ?? false,
       publishedAt: dayOf(combined.publishedAt) ?? best.inc.publishedAt,
       subspecies: combined.subspecies,
+      sourceType: bestSourceType(group),
     };
     let createdId: string | null = null;
     if (!opts.dryRun) {

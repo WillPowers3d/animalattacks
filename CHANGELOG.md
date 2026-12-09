@@ -2,6 +2,14 @@
 
 Features shipped across the stacked PRs. Merge order: **#1 → #5**, then the overnight PR, then daily-ingest.
 
+## Unreleased — direct-source ingest
+
+- **Primary feeds:** ingest polls Flathead Beacon, KPAX, KXLF, Bozeman Daily Chronicle, Daily Montanan, NPS Yellowstone, Missoulian, and Livingston Enterprise RSS, plus an HTML scrape of FWP news (including GovDelivery MTFWP bulletins). Per-feed errors are isolated. Agency / local_news rows outrank Google News aggregators; Modern Ghana, Fairfield Sun Times, Nature World News, AOL, and montanaoutdoor reprints are denylisted.
+- **Google News:** extra queries (`bear encounter`, `hunter injured`, `bear mauls`, `attacked by grizzly`, `pheasant hunter`); `when:30d` on the first run then `when:7d`; 429 backoff; failed queries logged.
+- **Quality:** `bear encounter` headlines pass the filter (species refined on follow-up); MT anchors for McWenneger Slough / Kalispell / Flathead County / Cinnabar Basin / Gardiner / Park County; incident date is parsed from the body (`Dec. 5`, `Saturday`, `Nov. 28`) and kept separate from `publishedAt`; “hunter shot and killed the bear” is not a human fatality; “significant but not life-threatening” is injury.
+- **Manual tip:** `npm run ingest:url -- <url>`.
+- **Facebook:** still optional. README documents how to mint `FACEBOOK_ACCESS_TOKEN` / `FACEBOOK_PAGE_IDS` for Montana FWP and The Hunting News.
+
 ## Unreleased — incident data quality
 
 - **Event-level news dedupe:** match on species + nearby place (park vs town) + ±10-day incident-date window + victim name/age/descriptors. Duplicate articles attach as extra `Source` rows instead of new incidents.

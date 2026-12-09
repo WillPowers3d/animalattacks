@@ -35,7 +35,7 @@ export function isRetryableError(err: unknown): boolean {
   if (anyErr.code === "ECONNREFUSED" || anyErr.code === "ECONNRESET" || anyErr.code === "ETIMEDOUT") {
     return true;
   }
-  if (typeof anyErr.status === "number" && anyErr.status >= 500) return true;
+  if (typeof anyErr.status === "number" && (anyErr.status === 429 || anyErr.status >= 500)) return true;
   const msg = (anyErr.message ?? "").toLowerCase();
   if (
     /timeout|timed out|network|fetch failed|econnrefused|econnreset|socket|connection error|connection refused/.test(

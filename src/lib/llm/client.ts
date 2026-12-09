@@ -449,7 +449,8 @@ Do not invent facts. If a field is unknown, use null.
 Never change or output replacements for title, species, sources, sourceType, or verified — those are fixed.
 
 Allowed severity values: fatal, injury, near_miss, property.
-If the article says the victim survived, survives, is recovering, is stable, was hospitalized, or is in critical condition, severity must be injury (or near_miss / property if there was no injury), NOT fatal — unless the article explicitly reports a human death.
+If the article says the victim survived, survives, is recovering, is stable, was hospitalized, is in critical condition, or had injuries that were significant but not life-threatening, severity must be injury (or near_miss / property if there was no injury), NOT fatal — unless the article explicitly reports a human death.
+If a hunter shot and killed the bear / "hunter kills bear", that is the animal dying, not a human fatality.
 
 stateProvince is the state/province where the ATTACK happened, never where the victim was treated or hospitalized (ignore hospital / hometown / "from Utah" type cues).
 

@@ -1,7 +1,8 @@
 import type { NewsItem } from "./news";
 import type { SeedIncident, Severity } from "../types";
 import { geocodeIncident, offsetCoord } from "../geo";
-import { finalizeIncidentQuality } from "./quality";
+import { applySeveritySanity, finalizeIncidentQuality, textReportsAnimalKilled } from "./quality";
+import { inferSpeciesFromText } from "./sources";
 
 const STATE_RE: [RegExp, string, SeedIncident["country"]][] = [
   [/\bAlaska\b/i, "AK", "US"],
@@ -32,14 +33,21 @@ const STATE_RE: [RegExp, string, SeedIncident["country"]][] = [
 ];
 
 function inferSeverity(text: string): Severity {
+  if (textReportsAnimalKilled(text) && !/\b(killed|dead|dies|fatal|fatally).{0,40}\b(hunter|hiker|man|woman|person|people|victim)\b/i.test(text)) {
+    const guessed: Severity = /\b(injur|maul|hospital|bitten|wound|survived|not life-threatening)\b/i.test(text)
+      ? "injury"
+      : "near_miss";
+    return applySeveritySanity(guessed, text);
+  }
+  let guessed: Severity = "near_miss";
   if (/\b(killed|dead|dies|fatal|fatally)\b/i.test(text) && !/\b(survived|survives|recovering)\b/i.test(text)) {
-    return "fatal";
+    guessed = "fatal";
+  } else if (/\b(injur|maul|gored|trampled|hospital|bitten|wound|survived|survives|survivor|not life-threatening)\b/i.test(text)) {
+    guessed = "injury";
+  } else if (/\b(home|cabin|property|break-in|livestock|pet)\b/i.test(text)) {
+    guessed = "property";
   }
-  if (/\b(injur|maul|gored|trampled|hospital|bitten|wound|survived|survives|survivor)\b/i.test(text)) {
-    return "injury";
-  }
-  if (/\b(home|cabin|property|break-in|livestock|pet)\b/i.test(text)) return "property";
-  return "near_miss";
+  return applySeveritySanity(guessed, text);
 }
 
 function inferFirearm(text: string): Pick<
@@ -73,18 +81,23 @@ function inferLocation(text: string) {
 }
 
 export function heuristicParse(item: NewsItem): SeedIncident {
-  const blob = `${item.title}\n${item.contentSnippet ?? ""}`;
+  const blob = `${item.title}\n${item.contentSnippet ?? ""}\n${item.body ?? ""}`;
   const loc = inferLocation(blob);
   const gun = inferFirearm(blob);
-  const cityMatch = item.title.match(
-    /\b(?:in|near|outside)\s+([A-Z][A-Za-z]+(?:\s[A-Z][A-Za-z]+)?)/,
+  const cityMatch = blob.match(
+    /\b(?:in|near|outside|east of|west of|north of|south of)\s+([A-Z][A-Za-z]+(?:\s[A-Z][A-Za-z]+)?)/,
   );
   const city = cityMatch?.[1] ?? null;
   const publishedAt = item.isoDate ? item.isoDate.slice(0, 10) : null;
-  const draft: SeedIncident = {
-    title: item.title.slice(0, 180),
-    species: item.species,
-    subspecies: /grizzly|brown bear/i.test(blob)
+  const speciesUnclear =
+    /\b(unclear which species|unknown which (?:bear )?species|which species was involved|unknown which bear species)\b/i.test(
+      blob,
+    );
+  const speciesUnknown =
+    speciesUnclear || (/bear encounter/i.test(blob) && !/\b(grizzly|black bear|polar)\b/i.test(blob));
+  const subspecies = speciesUnknown
+    ? null
+    : /grizzly|brown bear/i.test(blob)
       ? "grizzly"
       : /black bear/i.test(blob)
         ? "black"
@@ -92,7 +105,18 @@ export function heuristicParse(item: NewsItem): SeedIncident {
           ? "polar"
           : /cougar|mountain lion/i.test(blob)
             ? "cougar"
-            : null,
+            : null;
+  const sourceType = item.sourceType ?? "news";
+  const attribution =
+    sourceType === "agency"
+      ? "Ingested from a wildlife-agency / park release. Heuristic parse — confirm against the original bulletin."
+      : sourceType === "local_news"
+        ? "Ingested from a primary local-news feed. Heuristic parse — not official agency data."
+        : "Ingested from Google News RSS. Heuristic parse — not official agency data.";
+  const draft: SeedIncident = {
+    title: item.title.slice(0, 180),
+    species: item.species && item.species !== "other" ? item.species : inferSpeciesFromText(blob),
+    subspecies,
     occurredAt: publishedAt,
     publishedAt,
     dateEstimated: Boolean(publishedAt),
@@ -104,16 +128,16 @@ export function heuristicParse(item: NewsItem): SeedIncident {
     lat: null,
     lng: null,
     severity: inferSeverity(blob),
-    summary: (item.contentSnippet ?? item.title).slice(0, 900),
-    sourceType: "news",
+    summary: (item.body ?? item.contentSnippet ?? item.title).slice(0, 900),
+    sourceType,
     verified: false,
     ...gun,
-    attribution: "Ingested from Google News RSS. Heuristic parse — not official agency data.",
+    attribution,
     sources: [
       {
         url: item.url,
         title: item.title,
-        publisher: item.source ?? "Google News",
+        publisher: item.source ?? (sourceType === "agency" ? "Agency" : "Google News"),
       },
     ],
   };

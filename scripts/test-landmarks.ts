@@ -12,6 +12,11 @@ function assert(cond: unknown, msg: string) {
 }
 
 function main() {
+  const kalis = inferLandmarkPlace(
+    "Pheasant hunter injured in grizzly attack east of Kalispell near McWenneger Slough",
+  );
+  assert(kalis?.city === "Kalispell" && kalis.stateProvince === "MT", "McWenneger / Kalispell → MT");
+
   const glacier = inferLandmarkPlace(
     "Deadly bear attack in Glacier National Park is the first in decades at the iconic park",
   );

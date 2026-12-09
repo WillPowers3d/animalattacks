@@ -181,10 +181,13 @@ Rebuild the US seed with `npm run publications:build`. Append rows in `data/publ
 ```bash
 npm run ingest          # live: fetch + parse + upsert
 npm run ingest:dry      # fetch + parse, no writes; exit 1 on hard failures
+npm run ingest:url -- https://example.net/article   # one URL
 # optional flags: --no-facebook  --enrich
 ```
 
-- **News:** Google News RSS queries for NA bear / cougar / elk / moose attacks (fetched in parallel, concurrency 4)
+- **News:** Google News RSS queries for NA bear / cougar / elk / moose attacks (fetched in parallel, concurrency 4). Extra queries cover `bear encounter`, `hunter injured`, `bear mauls`, `attacked by grizzly`, and `pheasant hunter`. First successful run uses `when:30d`; later runs use `when:7d`. HTTP 429 backs off and failed queries are logged.
+- **Direct sources:** `src/lib/ingest/sources.ts` polls Flathead Beacon, KPAX, KXLF, Bozeman Daily Chronicle, Daily Montanan, NPS Yellowstone, Missoulian, and Livingston Enterprise RSS, plus an HTML scrape of [Montana FWP news](https://fwp.mt.gov/news/news) (including `content.govdelivery.com` MTFWP bulletins). Agency and primary local rows outrank aggregators. Content farms (Modern Ghana, Fairfield Sun Times, Nature World News, AOL, montanaoutdoor reprints) are denylisted.
+- **Manual tip:** `npm run ingest:url -- <article-url>` fetches one page through the same parse / dedupe path (`--dry-run` skips writes).
 - **Facebook:** `createFacebookFetcher` in `src/lib/ingest/facebook.ts`. If `FACEBOOK_ACCESS_TOKEN` and `FACEBOOK_PAGE_IDS` are set, posts come from Graph API `/{page-id}/posts`. They must pass the same animal+attack keyword matcher as local papers. Live runs **skip** Facebook when those env vars are unset. Labeled mock posts are used only with `FACEBOOK_MODE=mock` or `--dry-run`
 - **Dedupe:** cheap URL / canonical URL / `externalKey` check **before** the LLM, then a seen-item cache, then fuzzy title + date + place. Cross-URL reprints collapse when the same event shares a distinctive place or a high title overlap
 - **Parse:** keyword heuristics + city/state geocode. Pass `--enrich` to try a local OpenAI-compatible model (`LLM_BASE_URL`, default probe `127.0.0.1:8162` then `:8150`). OpenAI cloud is opt-in: `LLM_PROVIDER=openai` **and** `OPENAI_API_KEY`. If no model is up, ingest still succeeds with heuristics
@@ -198,12 +201,16 @@ Point `DATABASE_URL` at hosted Postgres later by setting that URL in `~/.config/
 
 ### Facebook Page-token setup (optional)
 
-This is Graph API access to pages your token is allowed to read — not a scrape of facebook.com.
+Facebook ingest is **optional**. This is Graph API access to pages your token is allowed to read — not a scrape of facebook.com. Direct RSS / FWP HTML already cover the Kalispell and Gardiner wires without it.
 
-1. Create a Meta app → Graph API → request `pages_read_engagement` and generate a **long-lived Page token**.
-2. Collect numeric Page IDs for public wildlife-agency / park pages you are allowed to read. Suggested slugs: `alaskadfg`, `ColoradoParksandWildlife`, `MTFWP`, `WyomingGameandFish`, `idahofishandgame`, `YellowstoneNPS`, `GlacierNPS`, `RockyNPS`, `ParksCanada`, `BCParks`.
-3. Set `FACEBOOK_ACCESS_TOKEN` and `FACEBOOK_PAGE_IDS`. Optional: `FACEBOOK_GRAPH_VERSION=v19.0`, `FACEBOOK_POST_LIMIT=50`.
-4. Without those env vars, live ingest skips Facebook. `FACEBOOK_MODE=mock` or `--dry-run` uses labeled stubs. `npm run test:facebook` covers skip / mock / a fake Graph fixture.
+1. Create a Meta app at [developers.facebook.com](https://developers.facebook.com/) → add the Graph API product → request `pages_read_engagement`.
+2. In Graph API Explorer, generate a **User token**, then exchange it for a **long-lived Page token** (`fb_exchange_token`, then `/{page-id}?fields=access_token`). Put that Page token in `FACEBOOK_ACCESS_TOKEN`.
+3. Collect numeric Page IDs (not vanity URLs) for pages you are allowed to read. Look them up in Meta Business Suite, or call `https://graph.facebook.com/v19.0/{vanity-slug}?access_token=…` and use the returned `id`.
+   - **Montana Fish, Wildlife & Parks** — slug `MTFWP`
+   - **The Hunting News** — slug `TheHuntingNews` (confirm the live page id in Graph Explorer; vanity slugs change)
+   - Also useful: `alaskadfg`, `ColoradoParksandWildlife`, `WyomingGameandFish`, `idahofishandgame`, `YellowstoneNPS`, `GlacierNPS`, `RockyNPS`, `ParksCanada`, `BCParks`
+4. Set `FACEBOOK_PAGE_IDS` to a comma-separated list of those numeric IDs. Optional: `FACEBOOK_GRAPH_VERSION=v19.0`, `FACEBOOK_POST_LIMIT=50`.
+5. Without those env vars, live ingest **skips** Facebook. `FACEBOOK_MODE=mock` or `--dry-run` uses labeled stubs. `npm run test:facebook` covers skip / mock / a fake Graph fixture.
 
 Rotate the Page token if it leaks. Do not put a user token in production.
 
@@ -251,7 +258,8 @@ Cursor file: `data/digest-cursor.json`. HTTP: `GET /api/digest` (`?format=md`, `
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run db:push` / `db:seed` / `db:reset` | Sync / load / recreate the database |
 | `npm run parse:weingarten` | Re-parse `data/sources/` |
-| `npm run ingest` / `ingest:dry` | News + Facebook pipeline |
+| `npm run ingest` / `ingest:dry` | News + direct feeds + Facebook pipeline |
+| `npm run ingest:url -- <url>` | Fetch and ingest a single article |
 | `npm run publications:build` | Rebuild the US gzipped directory from open sources |
 | `npm run crawl:publications` / `crawl:waves` | Scan local papers → upsert incidents |
 | `npm run crawl:canada` / `crawl:mexico` / `crawl:cbc` / `crawl:agencies` | Regional / agency crawls |

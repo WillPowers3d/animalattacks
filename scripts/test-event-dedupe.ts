@@ -183,6 +183,50 @@ const cases: Case[] = [
     want: true,
   },
   {
+    name: "Kalispell FWP bulletin vs NBC pheasant-hunter writeup",
+    a: {
+      title: "Bear attacks hunter near McWenneger Slough east of Kalispell",
+      summary: "A pheasant hunter on private land just north of McWenneger Slough was attacked by a grizzly on Dec 5.",
+      species: "bear",
+      country: "US",
+      city: "Kalispell",
+      stateProvince: "MT",
+      occurredAt: "2026-12-05",
+    },
+    b: {
+      title: "Grizzly attacks pheasant hunter east of Kalispell, hunter kills bear in defense",
+      summary: "A pheasant hunter was mauled by a grizzly on Dec. 5 near McWenneger Slough, Flathead County.",
+      species: "bear",
+      country: "US",
+      city: "Kalispell",
+      stateProvince: "MT",
+      occurredAt: "2026-12-07",
+    },
+    want: true,
+  },
+  {
+    name: "Gardiner bear-encounter vs grizzly follow-up",
+    a: {
+      title: "Hunter injured in bear encounter near Gardiner",
+      summary: "A hunter suffered significant injuries Saturday after an encounter with a bear near Cinnabar Basin, Park County.",
+      species: "bear",
+      country: "US",
+      city: "Gardiner",
+      stateProvince: "MT",
+      occurredAt: "2026-11-30",
+    },
+    b: {
+      title: "FWP completes investigation into grizzly bear attack that injured hunter near Gardiner",
+      summary: "A hunter was severely injured Nov. 28 near the Cinnabar Basin northwest of Gardiner. A single adult grizzly attacked.",
+      species: "bear",
+      country: "US",
+      city: "Gardiner",
+      stateProvince: "MT",
+      occurredAt: "2026-12-03",
+    },
+    want: true,
+  },
+  {
     name: "two different Montana bear attacks a week apart",
     a: {
       title: "Hiker injured in grizzly encounter on Glacier's Highline Trail",
@@ -253,6 +297,7 @@ if (pathA !== pathB || !pathA) {
 const badges = [
   sourceBadge({ sourceType: "ammoland" }).label === "Weingarten",
   sourceBadge({ sourceType: "news", publicationId: "pub1" }).label === "Local paper",
+  sourceBadge({ sourceType: "local_news" }).label === "Local paper",
   sourceBadge({ sourceType: "news" }).label === "Google News",
   sourceBadge({ sourceType: "agency" }).label === "Agency",
 ];
