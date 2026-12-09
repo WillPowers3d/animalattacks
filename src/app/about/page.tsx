@@ -106,11 +106,13 @@ export default function AboutPage() {
         <h2 className="font-display text-xl text-kraft-200">Daily updates</h2>
         <p className="mt-2">
           A GitHub Action runs at 12:00 UTC against a hosted Postgres <code>DATABASE_URL</code>.{" "}
-          <code>npm run ingest</code> pulls Google News RSS, optionally enriches with OpenAI if{" "}
+          <code>npm run ingest</code> pulls Google News RSS plus Montana / Yellowstone direct feeds
+          (Flathead Beacon, FWP news, NPS, and other local RSS), optionally enriches with OpenAI if{" "}
           <code>OPENAI_API_KEY</code> is set, and upserts after dedupe by URL or title+date+location.
-          Use <code>npm run ingest:dry</code> to fetch and parse without writes. Facebook is a
-          pluggable Graph API client: without <code>FACEBOOK_ACCESS_TOKEN</code> and{" "}
-          <code>FACEBOOK_PAGE_IDS</code> it loads documented mock posts so the path is testable.
+          Use <code>npm run ingest:dry</code> to fetch and parse without writes, or{" "}
+          <code>npm run ingest:url -- &lt;url&gt;</code> for a single tip. Facebook is optional: set{" "}
+          <code>FACEBOOK_ACCESS_TOKEN</code> and <code>FACEBOOK_PAGE_IDS</code> (see README for
+          Montana FWP / The Hunting News). Without those env vars, live ingest skips Facebook.
           Vercel Cron can hit <code>/api/ingest</code> with <code>CRON_SECRET</code>. SQLite is only
           for local quickstart — it is not the production ingest target.
         </p>

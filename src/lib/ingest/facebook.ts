@@ -37,6 +37,7 @@ export const SUGGESTED_WILDLIFE_FACEBOOK_PAGES = [
   { name: "Alaska Department of Fish and Game", slug: "alaskadfg" },
   { name: "Colorado Parks and Wildlife", slug: "ColoradoParksandWildlife" },
   { name: "Montana Fish, Wildlife & Parks", slug: "MTFWP" },
+  { name: "The Hunting News", slug: "TheHuntingNews" },
   { name: "Wyoming Game and Fish Department", slug: "WyomingGameandFish" },
   { name: "Idaho Fish and Game", slug: "idahofishandgame" },
   { name: "Yellowstone National Park", slug: "YellowstoneNPS" },

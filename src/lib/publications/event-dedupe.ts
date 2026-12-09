@@ -135,6 +135,9 @@ const PLACE_ALIASES: [RegExp, string][] = [
   [/\bbozeman\b/i, "bozeman"],
   [/\bmissoula\b/i, "missoula"],
   [/\bkalispell\b/i, "kalispell"],
+  [/\bmcwenneger(?:\s+slough)?\b/i, "mcwenneger"],
+  [/\bflathead county\b/i, "flathead county"],
+  [/\bpark county\b/i, "park county"],
   [/\blivingston\b/i, "livingston"],
   [/\bglacier\s+(national\s+)?park\b/i, "glacier"],
   [/\byellowstone\b/i, "yellowstone"],
@@ -165,6 +168,7 @@ const EVENT_TOKEN_GROUPS: string[][] = [
 /** Park-vs-town / basin-vs-gateway pairs that describe the same attack area. */
 const NEARBY_PLACE_GROUPS: string[][] = [
   ["gardiner", "yellowstone", "west yellowstone", "cinnabar", "park county"],
+  ["kalispell", "mcwenneger", "flathead county"],
   ["glacier", "west glacier", "columbia falls", "whitefish"],
   ["banff", "canmore", "lake louise"],
   ["jasper", "hiawatha"],

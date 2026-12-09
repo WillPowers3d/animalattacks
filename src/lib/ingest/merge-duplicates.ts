@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
 import { clusterEvents, type EventFields } from "../publications/event-dedupe";
-import { preferIncidentFields, type QualityFields } from "./quality";
+import { preferIncidentFields, sourcePriority, type QualityFields } from "./quality";
 
 export type MergeRow = EventFields & {
   id: string;
@@ -37,9 +37,14 @@ export type MergeReport = {
 
 function keeperRank(row: MergeRow): number {
   let n = 0;
-  if (row.sourceType === "ammoland") n += 100;
+  n += Math.max(
+    sourcePriority(row.urls?.[0] ?? "", row.sourceType),
+    ...(row.urls ?? []).map((u) => sourcePriority(u, row.sourceType)),
+  );
+  if (row.sourceType === "ammoland") n += 20;
   if (row.verified) n += 40;
-  if (row.sourceType === "agency") n += 20;
+  if (row.sourceType === "agency") n += 15;
+  if (row.sourceType === "local_news") n += 10;
   if (row.occurredAt && !row.dateEstimated) n += 15;
   else if (row.occurredAt) n += 5;
   if (row.stateProvince) n += 8;

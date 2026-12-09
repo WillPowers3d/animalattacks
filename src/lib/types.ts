@@ -34,6 +34,7 @@ export type DefenseOutcome = (typeof DEFENSE_OUTCOMES)[number];
 
 export const SOURCE_TYPES = [
   "news",
+  "local_news",
   "facebook",
   "ammoland",
   "agency",
@@ -43,6 +44,7 @@ export type SourceType = (typeof SOURCE_TYPES)[number];
 
 export const SOURCE_TYPE_LABELS: Record<SourceType, string> = {
   news: "News",
+  local_news: "Local news",
   facebook: "Facebook",
   ammoland: "Ammoland / Weingarten",
   agency: "Wildlife agency / park",

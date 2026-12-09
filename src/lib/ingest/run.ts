@@ -1,6 +1,7 @@
 import { prisma } from "../prisma";
 import { discoverLlm, enrichIncident, type LlmSession } from "../llm/client";
 import { NEWS_QUERIES, fetchNewsItems } from "./news";
+import { fetchDirectSourceItems } from "./sources";
 import { createFacebookFetcher, facebookToIncident } from "./facebook";
 import {
   abandonStaleIngestRuns,
@@ -84,23 +85,40 @@ export async function runIngest(opts: IngestOptions = {}): Promise<IngestResult>
   });
 
   try {
+    const direct = await fetchDirectSourceItems();
     const news = await fetchNewsItems();
-    fetched += news.items.length;
+    if (direct.failures.length) {
+      for (const fail of direct.failures) {
+        warnings.push(`Direct source "${fail.source}": ${fail.error}`);
+      }
+    }
+    fetched += direct.items.length + news.items.length;
     if (news.failures.length) {
       for (const fail of news.failures) {
         warnings.push(`RSS "${fail.query}": ${fail.error}`);
       }
     }
-    if (!news.items.length && news.failures.length) {
+    const combinedItems = (() => {
+      const seen = new Set<string>();
+      const out: typeof news.items = [];
+      for (const item of [...direct.items, ...news.items]) {
+        const key = item.url.split("?")[0].toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(item);
+      }
+      return out;
+    })();
+    if (!combinedItems.length && news.failures.length && !direct.items.length) {
       errors.push(
         `News ingest fetched 0 items. ${news.failures.length} RSS quer${news.failures.length === 1 ? "y" : "ies"} failed. Check network egress to news.google.com.`,
       );
-    } else if (news.failures.length === NEWS_QUERIES.length) {
-      errors.push("Every Google News RSS query failed.");
+    } else if (news.failures.length === NEWS_QUERIES.length && !direct.items.length) {
+      errors.push("Every Google News RSS query failed and no direct-source items were fetched.");
     }
 
     const processed = await processNewsItems(
-      news.items,
+      combinedItems,
       {
         enrich: Boolean(opts.enrich) && llm.mode === "ready",
         dryRun,

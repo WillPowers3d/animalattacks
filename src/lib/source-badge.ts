@@ -33,6 +33,7 @@ export function sourceBadgeKind(input: {
   if (type === "ammoland") return "weingarten";
   if (type === "agency") return "agency";
   if (type === "facebook") return "facebook";
+  if (type === "local_news") return "local";
   if (type === "news" && input.publicationId) return "local";
   if (type === "news") return "google";
   if (input.publicationId) return "local";

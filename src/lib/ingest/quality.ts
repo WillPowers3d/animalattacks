@@ -101,11 +101,82 @@ const ATTACK_RE =
 const HUMAN_DEATH_RE =
   /\b(killed|dead|dies|died|dying|fatal|fatally|fatality|fatalities|death|deaths|succumbed|pronounced dead|body was found|found dead)\b/i;
 const ANIMAL_KILLED_RE =
-  /\b((?:the\s+)?(?:bear|grizzly|cougar|lion|moose|elk|animal)\s+(?:was\s+)?killed|killed\s+(?:the\s+)?(?:bear|grizzly|cougar|lion|moose|elk|animal)|(?:bear|grizzly|cougar)\s+killed\s+after)\b/gi;
+  /\b((?:the\s+)?(?:bear|grizzly|cougar|lion|moose|elk|animal)\s+(?:was\s+)?(?:shot\s+and\s+)?killed|(?:shot\s+and\s+)?killed\s+(?:the\s+|a\s+)?(?:bear|grizzly|cougar|lion|moose|elk|animal)|(?:hunter|he|she|they)\s+kills?\s+(?:the\s+|a\s+)?(?:bear|grizzly)|(?:bear|grizzly|cougar)\s+killed\s+(?:after|in defense)|kills\s+(?:the\s+|a\s+)?(?:bear|grizzly)|hunter kills (?:grizzly|bear))\b/gi;
 
 const SURVIVED_RE =
-  /\b(survived|survives|surviving|survivor|recovering|recovered|stable|hospitalized|hospitalised|in critical condition|in serious condition|in stable condition|listed as critical|hopeful.{0,40}vision)\b/i;
-const NONFATAL_INJURY_RE = /\b(maul(?:ed|ing|s)?|injur(?:ed|y|ies)|wounded|wound)\b/i;
+  /\b(survived|survives|surviving|survivor|recovering|recovered|stable|hospitalized|hospitalised|in critical condition|in serious condition|in stable condition|listed as critical|hopeful.{0,40}vision|not life-threatening)\b/i;
+const NONFATAL_INJURY_RE =
+  /\b(maul(?:ed|ing|s)?|injur(?:ed|y|ies)|wounded|wound|significant(?: but not life-threatening)? injuries|not life-threatening)\b/i;
+
+const DENYLIST_HOSTS = [
+  "modernghana.com",
+  "fairfieldsuntimes.com",
+  "natureworldnews.com",
+  "aol.com",
+  "www.aol.com",
+  "montanaoutdoor.com",
+  "www.montanaoutdoor.com",
+];
+
+const AGENCY_HOSTS = [
+  "fwp.mt.gov",
+  "content.govdelivery.com",
+  "public.govdelivery.com",
+  "nps.gov",
+  "www.nps.gov",
+  "adfg.alaska.gov",
+  "wgfd.wyo.gov",
+  "idfg.idaho.gov",
+  "cpw.state.co.us",
+];
+
+const PRIMARY_LOCAL_HOSTS = [
+  "flatheadbeacon.com",
+  "nbcmontana.com",
+  "www.nbcmontana.com",
+  "kpax.com",
+  "www.kpax.com",
+  "kxlf.com",
+  "www.kxlf.com",
+  "bozemandailychronicle.com",
+  "www.bozemandailychronicle.com",
+  "missoulian.com",
+  "livingstonenterprise.com",
+  "www.livingstonenterprise.com",
+  "dailymontanan.com",
+];
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+export function isDenylistedSource(url: string): boolean {
+  const host = hostOf(url);
+  return DENYLIST_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+}
+
+/** Higher is better. Agency and primary local news outrank Google News aggregators and content farms. */
+export function sourcePriority(url: string, sourceType?: string | null): number {
+  const host = hostOf(url);
+  if (isDenylistedSource(url)) return -80;
+  if (sourceType === "agency" || AGENCY_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) {
+    if (/govdelivery\.com/i.test(host) && !/\/accounts\/mtfwp\//i.test(url) && sourceType !== "agency") {
+      return 40;
+    }
+    return 100;
+  }
+  if (sourceType === "local_news" || PRIMARY_LOCAL_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) {
+    return 70;
+  }
+  if (sourceType === "ammoland") return 90;
+  if (sourceType === "facebook") return 25;
+  if (/news\.google\.com/i.test(host)) return 8;
+  return 15;
+}
 
 const REGION_ENTRIES: { abbr: string; name: string; country: Country; re: RegExp }[] = [
   ...Object.entries(US_STATE_NAMES)
@@ -164,6 +235,11 @@ function contextScore(text: string, index: number): number {
   return 1;
 }
 
+export function textReportsAnimalKilled(text: string): boolean {
+  ANIMAL_KILLED_RE.lastIndex = 0;
+  return ANIMAL_KILLED_RE.test(text);
+}
+
 export function textReportsHumanDeath(text: string): boolean {
   const cleaned = text.replace(ANIMAL_KILLED_RE, " ");
   return HUMAN_DEATH_RE.test(cleaned);
@@ -172,6 +248,15 @@ export function textReportsHumanDeath(text: string): boolean {
 export function applySeveritySanity(severity: Severity, text: string): Severity {
   if (textReportsHumanDeath(text)) {
     return severity === "property" ? "property" : "fatal";
+  }
+  if (severity === "fatal" && textReportsAnimalKilled(text)) {
+    if (SURVIVED_RE.test(text) || NONFATAL_INJURY_RE.test(text) || /\battack/i.test(text)) {
+      return "injury";
+    }
+    return "near_miss";
+  }
+  if (/\bnot life-threatening\b|\bsignificant but not life-threatening\b/i.test(text)) {
+    return "injury";
   }
   if (severity === "property") return "property";
   if (SURVIVED_RE.test(text) || NONFATAL_INJURY_RE.test(text)) return "injury";
@@ -320,6 +405,21 @@ export function inferAttackLocation(text: string, fallback?: Partial<AttackLocat
     if (!stateProvince || stateProvince === "WY" || stateProvince === "UT") stateProvince = "MT";
     country = "US";
   }
+  if (/\bMcWenneger(?:\s+Slough)?\b/i.test(text) || (/\bKalispell\b/i.test(text) && /\b(Montana|Flathead|MT|grizzly|bear)\b/i.test(text))) {
+    city = city && !/utah|hospital|yellowstone/i.test(city) ? city : "Kalispell";
+    if (!stateProvince || stateProvince === "WY" || stateProvince === "UT") stateProvince = "MT";
+    country = "US";
+  }
+  if (/\bFlathead County\b/i.test(text)) {
+    city = city ?? "Kalispell";
+    stateProvince = "MT";
+    country = "US";
+  }
+  if (/\bPark County\b/i.test(text) && /\b(Montana|Gardiner|Cinnabar|Yellowstone|MT)\b/i.test(text)) {
+    city = city && city.toLowerCase() !== "yellowstone" ? city : "Gardiner";
+    stateProvince = "MT";
+    country = "US";
+  }
 
   if (/\bMexico\b|\bMéxico\b/i.test(text) && !stateProvince) {
     country = "MX";
@@ -330,71 +430,78 @@ export function inferAttackLocation(text: string, fallback?: Partial<AttackLocat
   return { city, stateProvince, country };
 }
 
+const MONTH_DAY_RE =
+  /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(20\d{2}))?/gi;
+const DAY_MONTH_RE =
+  /\b(\d{1,2})(?:st|nd|rd|th)?\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\.?,?\s*(20\d{2}))?/gi;
+const ISO_DAY_RE = /\b(20\d{2})-(\d{2})-(\d{2})\b/g;
+const ATTACK_DATE_HINT =
+  /\b(attack(?:ed|s)?|maul(?:ed|ing)?|encounter(?:ed)?|injured|hours of|on\s+(?:sat|sun|mon|tue|wed|thu|fri)|mid-morning|afternoon)\b/i;
+
+function monthKey(raw: string): number | undefined {
+  return MONTHS[raw.toLowerCase().replace(".", "")];
+}
+
+function dateContextScore(text: string, index: number, candidate: Date, published: Date | null): number {
+  const window = text.slice(Math.max(0, index - 40), Math.min(text.length, index + 48));
+  let score = 0;
+  if (ATTACK_DATE_HINT.test(window)) score += 5;
+  if (published && isoDay(candidate) === isoDay(published)) score -= 4;
+  if (published && candidate.getTime() < published.getTime()) score += 2;
+  if (published && candidate.getTime() > published.getTime() + 2 * 86_400_000) score -= 3;
+  return score;
+}
+
 export function extractIncidentDate(
   text: string,
   publishRaw?: string | Date | null,
 ): IncidentDateGuess {
   const published = parseIsoDay(publishRaw);
   const publishedAt = published ? isoDay(published) : null;
+  const yearFallback = published ? published.getUTCFullYear() : new Date().getUTCFullYear();
 
-  const iso = text.match(/\b(20\d{2})-(\d{2})-(\d{2})\b/);
-  if (iso) {
-    const d = new Date(Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3])));
-    if (!Number.isNaN(d.getTime())) {
+  type Cand = { date: Date; index: number; score: number };
+  const cands: Cand[] = [];
+
+  const push = (year: number, month: number, day: number, index: number) => {
+    if (month < 0 || month > 11 || day < 1 || day > 31) return;
+    const d = new Date(Date.UTC(year, month, day));
+    if (Number.isNaN(d.getTime())) return;
+    cands.push({ date: d, index, score: dateContextScore(text, index, d, published) });
+  };
+
+  let m: RegExpExecArray | null;
+  ISO_DAY_RE.lastIndex = 0;
+  while ((m = ISO_DAY_RE.exec(text))) {
+    push(Number(m[1]), Number(m[2]) - 1, Number(m[3]), m.index);
+  }
+  MONTH_DAY_RE.lastIndex = 0;
+  while ((m = MONTH_DAY_RE.exec(text))) {
+    const month = monthKey(m[1]);
+    if (month == null) continue;
+    const year = m[3] ? Number(m[3]) : yearFallback;
+    push(year, month, Number(m[2]), m.index);
+  }
+  DAY_MONTH_RE.lastIndex = 0;
+  while ((m = DAY_MONTH_RE.exec(text))) {
+    const month = monthKey(m[2]);
+    if (month == null) continue;
+    const year = m[3] ? Number(m[3]) : yearFallback;
+    push(year, month, Number(m[1]), m.index);
+  }
+
+  const distinct = cands.filter((c) => !published || isoDay(c.date) !== isoDay(published));
+  const pool = distinct.length ? distinct : cands;
+  pool.sort((a, b) => b.score - a.score || a.index - b.index);
+  const best = pool[0];
+  if (best && (distinct.length || !published)) {
+    if (distinct.length || best.score >= 5) {
       return {
-        occurredAt: isoDay(d),
-        dateDisplay: isoDay(d),
+        occurredAt: isoDay(best.date),
+        dateDisplay: isoDay(best.date),
         dateEstimated: false,
         publishedAt,
       };
-    }
-  }
-
-  const monthDay = text.match(
-    /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s*(20\d{2}))?/i,
-  );
-  if (monthDay) {
-    const month = MONTHS[monthDay[1].toLowerCase().replace(".", "")];
-    const day = Number(monthDay[2]);
-    const year = monthDay[3]
-      ? Number(monthDay[3])
-      : published
-        ? published.getUTCFullYear()
-        : new Date().getUTCFullYear();
-    if (month != null && day >= 1 && day <= 31) {
-      const d = new Date(Date.UTC(year, month, day));
-      if (!Number.isNaN(d.getTime())) {
-        return {
-          occurredAt: isoDay(d),
-          dateDisplay: isoDay(d),
-          dateEstimated: false,
-          publishedAt,
-        };
-      }
-    }
-  }
-
-  const dayMonth = text.match(
-    /\b(\d{1,2})(?:st|nd|rd|th)?\s+(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)(?:\.?,?\s*(20\d{2}))?/i,
-  );
-  if (dayMonth) {
-    const day = Number(dayMonth[1]);
-    const month = MONTHS[dayMonth[2].toLowerCase().replace(".", "")];
-    const year = dayMonth[3]
-      ? Number(dayMonth[3])
-      : published
-        ? published.getUTCFullYear()
-        : new Date().getUTCFullYear();
-    if (month != null && day >= 1 && day <= 31) {
-      const d = new Date(Date.UTC(year, month, day));
-      if (!Number.isNaN(d.getTime())) {
-        return {
-          occurredAt: isoDay(d),
-          dateDisplay: isoDay(d),
-          dateEstimated: false,
-          publishedAt,
-        };
-      }
     }
   }
 
